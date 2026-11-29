@@ -36,4 +36,20 @@ public final class Memtable {
         }
         return live;
     }
+
+    public Optional<Entry> entry(int key) {
+        return Optional.ofNullable(entries.get(key));
+    }
+
+    public NavigableMap<Integer, Entry> snapshot() {
+        return new TreeMap<>(entries);
+    }
+
+    public boolean isEmpty() {
+        return entries.isEmpty();
+    }
+
+    public void clear() {
+        entries.clear();
+    }
 }
