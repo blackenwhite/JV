@@ -1,0 +1,39 @@
+package com.nabajyoti.systemdesign.week6.lsm;
+
+import java.util.NavigableMap;
+import java.util.Optional;
+import java.util.TreeMap;
+
+public final class Memtable {
+
+    private final TreeMap<Integer, Entry> entries = new TreeMap<>();
+
+    public void put(int key, int value) {
+        entries.put(key, new Entry.Value(value));
+    }
+
+    public void delete(int key) {
+        entries.put(key, new Entry.Tombstone());
+    }
+
+    public Optional<Integer> get(int key) {
+        return switch (entries.get(key)) {
+            case null -> Optional.empty();
+            case Entry.Tombstone ignored -> Optional.empty();
+            case Entry.Value live -> Optional.of(live.value());
+        };
+    }
+
+    public NavigableMap<Integer, Integer> range(int lo, int hi) {
+        if (lo > hi) {
+            throw new IllegalArgumentException("lo > hi");
+        }
+        TreeMap<Integer, Integer> live = new TreeMap<>();
+        for (var entry : entries.subMap(lo, hi).entrySet()) {
+            if (entry.getValue() instanceof Entry.Value liveValue) {
+                live.put(entry.getKey(), liveValue.value());
+            }
+        }
+        return live;
+    }
+}
