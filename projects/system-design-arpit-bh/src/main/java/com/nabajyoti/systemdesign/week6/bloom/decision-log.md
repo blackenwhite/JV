@@ -25,3 +25,4 @@
 5. In production the client deletes from the LSM (or other store) first. It calls the filter decrement only after that store delete succeeds. The filter does not query the source of truth. Doing that check inside the filter would be a redundant store round-trip and would couple the filter to the database. Decision 2 still holds as a system rule: never decrement slots for a key the store did not hold. The guard sits with the caller, not with a DB call from the filter.
 6. This prototype may still keep a local live-key map so tests can refuse a false-positive remove without standing up an LSM. That map stands in for "the caller already knew the key was present." It is not the filter calling a database.
 7. `counter`, `nonZeroSlots`, `slotSum`, and `snapshot` exist only so tests can read the slots. They are not part of the filter API. Each has a comment so a reviewer does not treat them as production methods.
+
