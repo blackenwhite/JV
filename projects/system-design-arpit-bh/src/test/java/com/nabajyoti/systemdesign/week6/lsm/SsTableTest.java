@@ -5,12 +5,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class SsTableTest {
 
@@ -105,6 +104,33 @@ class SsTableTest {
         try (SsTable table = SsTable.open(path)) {
             assertEquals(0, table.recordCount());
             assertTrue(table.get(0).isEmpty());
+        }
+    }
+
+    @Test
+    void entriesInRangeKeepsTombstones() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        records.put(1, new Entry.Tombstone());
+        records.put(2, new Entry.Value(20));
+        records.put(3, new Entry.Value(30));
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            NavigableMap<Integer, Entry> range = table.entriesInRange(1, 3);
+            assertInstanceOf(Entry.Tombstone.class, range.get(1));
+            assertEquals(new Entry.Value(20), range.get(2));
+            assertEquals(2, range.size());
+        }
+    }
+
+    @Test
+    void entriesInRangeThrowsWhenLoIsGreaterThanHi() throws Exception {
+        Path path = directory.resolve("run.sst");
+        SsTable.write(path, new TreeMap<>());
+
+        try (SsTable table = SsTable.open(path)) {
+            assertThrows(IllegalArgumentException.class, () -> table.entriesInRange(3, 1));
         }
     }
 }

@@ -7,9 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Optional;
+import java.util.*;
 
 public final class LsmStore implements Closeable {
 
@@ -89,6 +87,26 @@ public final class LsmStore implements Closeable {
         if(failure != null) {
             throw failure;
         }
+    }
+
+    public NavigableMap<Integer, Integer> range(int lo, int hi) throws IOException {
+        if (lo > hi) {
+            throw new IllegalArgumentException("lo > hi");
+        }
+        TreeMap<Integer, Entry> newest = new TreeMap<>();
+        newest.putAll(memtable.snapshot().subMap(lo, hi));
+        for (int i = runs.size() - 1; i >= 0; i--) {
+            for (var record : runs.get(i).entriesInRange(lo, hi).entrySet()) {
+                newest.putIfAbsent(record.getKey(), record.getValue());
+            }
+        }
+        TreeMap<Integer, Integer> live = new TreeMap<>();
+        for (var record : newest.entrySet()) {
+            if (record.getValue() instanceof Entry.Value value) {
+                live.put(record.getKey(), value.value());
+            }
+        }
+        return live;
     }
 
     private static Optional<Integer> visible(Entry entry) {

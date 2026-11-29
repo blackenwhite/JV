@@ -5,11 +5,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.NavigableMap;
 import java.util.Optional;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 class LsmStoreTest {
 
@@ -109,6 +109,87 @@ class LsmStoreTest {
             store.flush();
 
             assertEquals(Optional.of(Integer.MIN_VALUE), store.get(Integer.MIN_VALUE));
+        }
+    }
+
+    @Test
+    void rangeReadsTheMemtable() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.put(3, 30);
+
+            assertEquals(List.of(1, 2), List.copyOf(store.range(1, 3).keySet()));
+            assertEquals(10, store.range(1, 3).get(1));
+            assertEquals(20, store.range(1, 3).get(2));
+        }
+    }
+
+    @Test
+    void rangeMergesMemtableOverARun() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.flush();
+            store.put(2, 22);
+
+            NavigableMap<Integer, Integer> range = store.range(1, 3);
+            assertEquals(10, range.get(1));
+            assertEquals(22, range.get(2));
+        }
+    }
+
+    @Test
+    void newerRunWinsInRange() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            store.put(1, 20);
+            store.flush();
+
+            assertEquals(20, store.range(1, 2).get(1));
+        }
+    }
+
+    @Test
+    void memtableTombstoneRemovesOlderValueFromRange() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.flush();
+            store.delete(1);
+
+            NavigableMap<Integer, Integer> range = store.range(1, 3);
+            assertEquals(List.of(2), List.copyOf(range.keySet()));
+        }
+    }
+
+    @Test
+    void newerRunTombstoneRemovesOlderValueFromRange() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.flush();
+            store.delete(1);
+            store.flush();
+
+            NavigableMap<Integer, Integer> range = store.range(1, 3);
+            assertEquals(List.of(2), List.copyOf(range.keySet()));
+        }
+    }
+
+    @Test
+    void rangeIsEmptyWhenLoEqualsHi() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            assertTrue(store.range(1, 1).isEmpty());
+        }
+    }
+
+    @Test
+    void rangeThrowsWhenLoIsGreaterThanHi() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            assertThrows(IllegalArgumentException.class, () -> store.range(3, 1));
         }
     }
 }

@@ -9,6 +9,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.TreeMap;
 
 public final class SsTable implements Closeable {
 
@@ -83,6 +84,20 @@ public final class SsTable implements Closeable {
     @Override
     public void close() throws IOException {
         channel.close();
+    }
+
+    public NavigableMap<Integer, Entry> entriesInRange(int lo, int hi) throws IOException {
+        if (lo > hi) {
+            throw new IllegalArgumentException("lo > hi");
+        }
+        TreeMap<Integer, Entry> inRange = new TreeMap<>();
+        for (int i = 0; i < recordCount; i++) {
+            SstRecord record = read(i);
+            if (Integer.compare(record.key(), lo) >= 0 && Integer.compare(record.key(), hi) < 0) {
+                inRange.put(record.key(), record.entry());
+            }
+        }
+        return inRange;
     }
 
     private SstRecord read(int index) throws IOException {
