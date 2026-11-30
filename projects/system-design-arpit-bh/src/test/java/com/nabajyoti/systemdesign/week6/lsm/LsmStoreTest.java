@@ -192,4 +192,61 @@ class LsmStoreTest {
             assertThrows(IllegalArgumentException.class, () -> store.range(3, 1));
         }
     }
+
+    @Test
+    void getOnMemtableProbesNoRuns() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.get(1);
+
+            assertEquals(0, store.lastGetRunsProbed());
+            assertEquals(0, store.lastGetDiskReads());
+        }
+    }
+
+    @Test
+    void getAfterFlushProbesOneRunAndReadsDisk() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            store.get(1);
+
+            assertEquals(1, store.lastGetRunsProbed());
+            assertTrue(store.lastGetDiskReads() >= 1);
+        }
+    }
+
+    @Test
+    void getStopsProbingAfterANewerTombstone() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            store.delete(1);
+            store.flush();
+            store.get(1);
+
+            assertEquals(1, store.lastGetRunsProbed());
+        }
+    }
+
+    @Test
+    void flushReportsRecordBytesPlusFooter() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.flush();
+
+            assertEquals(
+                    2L * RecordFormat.RECORD_BYTES + RecordFormat.FOOTER_BYTES,
+                    store.lastFlushBytesWritten());
+        }
+    }
+
+    @Test
+    void emptyFlushReportsZeroBytes() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.flush();
+            assertEquals(0L, store.lastFlushBytesWritten());
+        }
+    }
 }

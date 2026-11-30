@@ -15,6 +15,7 @@ public final class SsTable implements Closeable {
 
     private final FileChannel channel;
     private final int recordCount;
+    private int lastDiskReads;
 
     private SsTable(FileChannel channel, int recordCount) {
         this.channel = channel;
@@ -59,10 +60,12 @@ public final class SsTable implements Closeable {
     }
 
     public Optional<Entry> get(int key) throws IOException {
+        lastDiskReads = 0;
         int low = 0;
         int high = recordCount - 1;
         while (low <= high) {
             int mid = low + (high - low) / 2;
+            lastDiskReads++;
             SstRecord record = read(mid);
             int cmp = Integer.compare(key, record.key());
             if (cmp == 0) {
@@ -79,6 +82,10 @@ public final class SsTable implements Closeable {
 
     public int recordCount() {
         return recordCount;
+    }
+
+    public int lastDiskReads() {
+        return lastDiskReads;
     }
 
     @Override

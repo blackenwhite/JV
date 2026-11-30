@@ -1,12 +1,12 @@
 # JV
 
-Java 23 + Gradle monorepo for independently runnable projects.
+Java 23 and Gradle monorepo. Each project runs on its own.
 
 ## Projects
 
-- `plain-java-app` — standalone Java application
-- `spring-service` — Spring Boot web application
-- `system-design-arpit-bh` — system design exercises (plain Java): connection pool, bounded blocking queue, a **database sharding prototype**, and **two-phase commit** (see below)
+- `plain-java-app`. Standalone Java application.
+- `spring-service`. Spring Boot web application.
+- `system-design-arpit-bh`. System design exercises in plain Java. The exercises include a connection pool, a bounded blocking queue, a database sharding prototype, and two-phase commit.
 
 ## Commands
 
@@ -20,8 +20,7 @@ Java 23 + Gradle monorepo for independently runnable projects.
 
 ## First-time setup
 
-Install a Java 23 JDK and Gradle 8.14.3 or newer, then generate the committed
-Gradle Wrapper:
+Install a Java 23 development kit and Gradle 8.14.3 or newer, then generate the committed Gradle Wrapper:
 
 ```bash
 gradle wrapper --gradle-version 8.14.3
@@ -35,88 +34,91 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 
 ## Database projects
 
-- [PostgreSQL sharding prototype](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week1/db/sharding/prototype/) — routes users across two PostgreSQL shards and uses parallel scatter-gather reads.
-- [PostgreSQL logical and physical sharding lab](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/postgressharding/) — creates multiple logical PostgreSQL databases with identical `users`, `profiles`, and `posts` schemas, then demonstrates shard routing and schema drift. It adds a second PostgreSQL server on another port, migrates a shard with `pg_dump`/`pg_restore`, and compares that approach with slower row-by-row migration; `technical-details.md` walks through the exercise.
-- [MySQL primary/read-replica prototype](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week1/mysql/replica/) — configures GTID-based replication with writes on a primary and read-only queries on a replica.
-- [Neo4j ingest and pagination](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/neo4j/) — lives under `system-design-arpit-bh` in `week2/neo4j` with Docker Compose and a Java driver demo. It batch-loads `Person` nodes and `FOLLOWS` edges, then pages one user’s follow list with offset (`SKIP`/`LIMIT`) and cursor-based queries so you can see the tradeoffs.
-- [DynamoDB on Postgres](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/dynamodb/) — one DynamoDB table is one Postgres table: partition key plus sort key as the primary key, other attributes in `jsonb`. Local and global secondary indexes are extra tables rewritten in the same transaction as the base item, so a customer query can sort by status and a warehouse query can span customers. Item APIs cover put, get, delete, query, and scan.
+- [PostgreSQL sharding prototype](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week1/db/sharding/prototype/). This prototype routes users across two PostgreSQL shards. Reads are parallel scatter-gather across those shards.
+- [PostgreSQL logical and physical sharding lab](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/postgressharding/). The lab creates multiple logical PostgreSQL databases. Each database has the same `users`, `profiles`, and `posts` schemas. The lab routes a query to a shard. It also shows schema drift. Schema drift means one shard schema does not match the others. A second PostgreSQL server listens on another port. The lab migrates a shard with `pg_dump` and `pg_restore`. It compares the dump and restore with a row by row migration. The row by row migration is slower. `technical-details.md` explains the exercise.
+- [MySQL primary and read replica prototype](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week1/mysql/replica/). The prototype sets up replication with global transaction identifiers. The primary takes writes. The replica serves read-only queries.
+- [Neo4j ingest and pagination](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/neo4j/). The folder has Docker Compose and a Java driver demo. The demo loads `Person` nodes and `FOLLOWS` edges in batches. It pages one user's follow list in two ways. Offset paging uses `SKIP` and `LIMIT`. The other query uses a cursor.
+- [DynamoDB on Postgres](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/dynamodb/). One DynamoDB table is one Postgres table. The primary key is the partition key plus the sort key. The Postgres table stores the other attributes in `jsonb`. Local secondary indexes and global secondary indexes are extra tables. The same transaction writes the base item and those index tables. Those index tables let a customer query sort by status. Those index tables let a warehouse query span customers. The item operations are put, get, delete, query, and scan.
 
 ## Counting Bloom filter
 
-- [Counting Bloom filter](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/bloom/) — a counting Bloom filter with configurable slot count `m` and hash count `k`, Rabin-Karp double hashing, and 4-bit counters (0 to 15) so a key can be deleted without introducing false negatives.
-- Experiments write FPR vs `m` and FPR vs `k` CSVs, measured against `(1 - e^(-kn/m))^k`. `technical-details.md` in `week6-bloom/` has the test command and `regenerate.sh` for the graphs.
+- [Counting Bloom filter](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/bloom/). The filter has a configurable slot count `m` and hash count `k`. The filter hashes with Rabin-Karp double hashing. Each counter is 4 bits and stores a value from 0 to 15. Deleting a key decrements counters. The delete does not add a false negative.
+- Experiments write two comma-separated files. One file is the false positive rate against `m`. The other is the false positive rate against `k`. The experiment compares the measured rate with `(1 - e^(-kn/m))^k`. `technical-details.md` in `week6-bloom/` has the test command and `regenerate.sh` for the graphs.
 
+## LSM tree
+
+- [LSM v1](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/lsm/). This is a single-threaded store with integer keys. The memtable is a `TreeMap`. A flush writes immutable sorted run files. `get` searches from the newest run to the oldest. `delete` stores a tombstone flag. `range` merges the sources. It then drops tombstones.
+- A seeded property test checks that `get` and `range` match a `TreeMap`. The check includes a close and a reopen. Crash injection kills the process during a flush. The files left on disk are either the old runs or the complete new run. `lsm-v1-decision-log.md` in that package records the invariants.
 
 ## Two-phase commit
 
-- [In-memory two-phase commit](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/twoPC/) — a coordinator asks two accounts to prepare a transfer, records COMMIT or ABORT, then tells both accounts that decision.
-- If the coordinator stops after the decision is logged, recovery reads the log and sends that same decision again.
+- [In-memory two-phase commit](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/twoPC/). A coordinator asks two accounts to prepare a transfer. The coordinator records COMMIT or ABORT. The coordinator then tells both accounts that decision.
+- If the coordinator stops after it logs the decision, recovery reads the log. Recovery sends that same decision again.
 
 ## Snowflake IDs
 
-- [Snowflake ID generator](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/snowflake/) — a plain Java HTTP API that generates unique, time-sortable IDs locally from timestamp, worker ID, and sequence bits. It demonstrates scalable ID generation without a database call for every request, including concurrency, clock rollback, worker coordination, and sequence rollover.
+- [Snowflake ID generator](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/snowflake/). A plain Java HTTP API builds each id on this machine. The bit fields are a timestamp, a worker id, and a sequence. The ids are unique. The ids sort by time. The API does not call a database for each id. The package handles concurrent callers, clock rollback, worker coordination, and sequence rollover.
 
 ## Message broadcast
 
-- [Star topology with Redis Pub/Sub](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/broadcast/) — lives under `system-design-arpit-bh` in `week2/broadcast`. Each `ChatServer` publishes a typed line to the `broadcast` channel, and every other running server prints it.
-- Redis is the only hub. Servers do not open connections to each other. `technical-details.md` in that package walks the prototype.
+- [Star topology with Redis publish and subscribe](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/broadcast/). Each `ChatServer` publishes a typed line to the `broadcast` channel. Every other running server prints that line.
+- Servers connect only to Redis. Servers do not open connections to each other. `technical-details.md` in that package explains the prototype.
 
 ## HTTPS certificate lab
 
-- [Local ACME HTTPS lab](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/httpslab/) — runs a real Let's Encrypt-style flow locally: Pebble (test CA) issues certs for `demo.local` via the ACME HTTP-01 challenge, Nginx serves HTTPS on 443, and a renewal script rotates 1-hour certificates with zero-downtime `nginx -s reload`.
-- On top of that, `HttpsServerLab.java` is a from-scratch JDK HTTPS server on 8443 that loads the certbot PEMs directly and hot-swaps its `SSLContext` when files change, proving cert rotation without a process restart. `technical-details.md` in that folder walks the whole exercise step by step.
+- [Local ACME HTTPS lab](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/httpslab/). The lab runs an ACME flow like Let's Encrypt on this machine. Pebble, a test certificate authority, issues certificates for `demo.local` with the ACME HTTP-01 challenge. Nginx serves HTTPS on port 443. A renewal script replaces certificates that last 1 hour. The script runs `nginx -s reload`. Nginx keeps serving during that reload.
+- `HttpsServerLab.java` serves HTTPS on port 8443 with the Java development kit. It loads the certbot PEM certificate files. When those files change, it builds a new `SSLContext` and starts using that context. The process keeps running. `technical-details.md` in that folder explains the exercise.
 
 ## S3 pre-signed URL
 
-- [S3 pre-signed URL](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/s3presign/) — a plain Java SigV4 query-string signer that prints PUT and GET URLs for a local MinIO bucket, with no AWS SDK and no AWS account.
-- `curl` uploads and downloads through those URLs; a 5-second GET demonstrates expiry. `technical-details.md` in that package walks the four signing tasks and the Docker setup. Exercise name: Generate S3 pre-signed URL on the fly going through the above documentation
+- [S3 pre-signed URL](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week3/s3presign/). A plain Java Signature Version 4 signer puts the signature in the query string. The program prints PUT and GET URLs for a local MinIO bucket. The signer does not use the AWS SDK. It does not use an AWS account.
+- `curl` uploads and downloads through those URLs. One GET URL expires after 5 seconds. `technical-details.md` in that package explains the four signing tasks and the Docker setup. The exercise name is Generate S3 pre-signed URL on the fly.
 
 ## Open-addressing hash map
 
-- [Open-addressing hash map](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/OpenAddressingHashMap.java) — a `HashMap` implemented from scratch, so a collision stays inside one array instead of growing a bucket list. The hash only picks the starting slot, and linear probing walks forward until it finds the key or an empty slot. `put`, `get`, `containsKey`, and `remove` share that walk. Deletion leaves a tombstone so a later lookup does not stop early, and insert reuses the first tombstone on the path. When live keys plus tombstones fill half the array, `resize` doubles the table and reinserts only the live keys.
+- [Open-addressing hash map](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/OpenAddressingHashMap.java). This file is a `HashMap`. Colliding keys stay in one array. The map does not keep a list of keys in each slot. The hash selects the first slot. Linear probing checks the following slots until it finds the key or an empty slot. `put`, `get`, `containsKey`, and `remove` use that same check. Deletion writes a tombstone. A later lookup continues past a tombstone. Insert reuses the first tombstone on that path. When live keys and tombstones fill half the array, `resize` doubles the table. `resize` reinserts only the live keys.
 
 ## Toy CDN
 
-- [Toy CDN](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/toycdn/) — a plain Java origin on 8090 and an edge on 8081 that caches HTTP responses in memory, with TTL, ETag revalidation (`304`), and purge.
-- `curl` shows `X-Cache: HIT`, `MISS`, and `REVALIDATED`. `technical-details.md` in that package walks the design and the request checklist.
+- [Toy CDN](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/toycdn/). A plain Java origin listens on port 8090. An edge listens on port 8081 and stores HTTP responses in memory. Each stored response has a time to live. The edge revalidates with an ETag and can receive HTTP 304. The edge can purge a stored response.
+- `curl` prints `X-Cache: HIT`, `MISS`, and `REVALIDATED`. `technical-details.md` in that package explains the design and the request checklist.
 
 ## CDN failover
 
-- [CDN failover](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/cdnfailover/) — two origins of the same site, one CDN process with hostnames `cdn-a.localhost` and `cdn-b.localhost`, and a backend that puts an 80/20 CDN URL in the response.
-- Origins run in Docker on 8091 and 8092. The CDN on 8081 routes by `Host`. The 80/20 split is weighted URL selection, not health-check failover. `technical-details.md` in that package names the roles.
+- [CDN failover](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/cdnfailover/). Two origins serve the same site. One CDN process uses the hostnames `cdn-a.localhost` and `cdn-b.localhost`. A backend puts an 80/20 CDN URL in the response.
+- Origins run in Docker on port 8091 and port 8092. The CDN listens on port 8081 and routes by the `Host` header. The 80/20 split is weighted URL selection. It is not health-check failover. `technical-details.md` in that package names the roles.
 
 ## Hashtag counter
 
-- [Hashtag counter](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/hashtagcounter/) — five ways to count posts per hashtag: naive per-event writes, naive batching, deep-copy batching, two-map batching, and a Kafka adapter that re-ingests one record per post.
-- Kafka runs in Docker with 10 partitions keyed by `hash(postId) % 10`. A 10,000-post run with a 10 ms fake save shows 1,000 database writes instead of 105,000. `technical-details.md` in that package walks the steps and the numbers.
-
+- [Hashtag counter](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/hashtagcounter/). The package counts posts per hashtag in five ways. The ways are naive per-event writes, naive batching, deep-copy batching, two-map batching, and a Kafka adapter. The Kafka adapter consumes one record per post.
+- Kafka runs in Docker with 10 partitions. Kafka keys each post by `hash(postId) % 10`. A run of 10,000 posts with a fake save of 10 milliseconds makes 1,000 database writes. Naive per-event counting on that same run makes 105,000 database writes. `technical-details.md` in that package explains the steps and the numbers.
 
 ## Redis cluster
 
-- [Redis cluster](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/rediscluster/) — three Redis 7 masters in Docker. The 16384 slots are split across them, and `JedisCluster` puts and gets a key. `locate` asks `CLUSTER KEYSLOT` and `CLUSTER SHARDS` for the slot and the master that owns it.
-- A hash tag such as `{user:42}` puts related keys on one master, so `MGET` works. Keys in different slots get `CROSSSLOT`. A plain client that asks the wrong master receives `MOVED`; `JedisCluster` follows that address and retries.
+- [Redis cluster](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/rediscluster/). Three Redis 7 masters run in Docker. The cluster splits the 16384 hash slots across those masters. `JedisCluster` puts a key and gets a key. `locate` asks `CLUSTER KEYSLOT` and `CLUSTER SHARDS` for the slot and the master that owns it.
+- A hash tag such as `{user:42}` places related keys on one master. `MGET` reads those keys in one call. A command on keys in different slots returns `CROSSSLOT`. A plain client that asks the wrong master receives `MOVED`. `JedisCluster` follows that address and retries.
 
 ## Unread message indicator
 
-- [Unread message indicator](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/unreadmessages/) — counts unread messages on the fly with `COUNT(*)` over a 1-million-row Postgres `messages` table, using `recipient_id`, `conversation_id`, and `read_at IS NULL`.
-- The lab compares no extra index, single-column indexes, and composite indexes (including column order). `findings.md` in that package records the plans and timings.
+- [Unread message indicator](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week4/unreadmessages/). The program counts unread messages at read time with `COUNT(*)`. The Postgres `messages` table has 1 million rows. The count filters on `recipient_id`, `conversation_id`, and `read_at IS NULL`.
+- The lab runs that query with no extra index, with single-column indexes, and with composite indexes. The composite indexes use more than one column order. `findings.md` in that package records the plans and timings.
 
 ## Partial writes
 
-- [Partial write experiment](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/partialwrite/) — writes a 100 MiB file in 4 KiB blocks and inspects the file after the writer is terminated with `kill -9`.
-- The exercise compares plain writes, `force(true)` after every block, and synchronization every N blocks; `technical-details.md` documents the implementation and observations.
+- [Partial write experiment](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/partialwrite/). The program writes a 100 mebibyte file in blocks of 4 kibibytes. `kill -9` then stops the writer. The program inspects the file that remains.
+- The runs compare plain writes, `force(true)` after every block, and synchronization every N blocks. `technical-details.md` documents the implementation and the observations.
 
-## Sequential vs random IO
+## Sequential and random input and output
 
-- [Sequential vs random IO benchmark](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/iorandom/) — writes and reads a 1 GiB file in 4 KiB blocks two ways: in order (sequential) and over shuffled offsets (random), then reports MB/s and ops/s.
-- The exercise shows that sequential IO is typically much faster than random IO for the same amount of data, which is why many storage systems prefer append-only logs over scattered in-place updates. `technical-details.md` in that package documents the setup and sample numbers.
+- [Sequential and random input and output benchmark](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/iorandom/). The benchmark writes and reads a file of 1 gibibyte in blocks of 4 kibibytes. One pass uses offsets in order. The other pass uses shuffled offsets. The benchmark reports megabytes per second and operations per second.
+- `technical-details.md` in that package documents the setup and the sample numbers.
 
 ## Bitcask
 
-- [Bitcask key-value store](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/bitcask/) — a single-threaded append-only store: `put` writes a record to the active `data-<id>.log`, `get` follows an in-memory keydir, `delete` appends a tombstone, files roll over at a size limit, and startup replays logs (truncating a torn tail on the newest file).
-- `merge()` copies only live closed-file records into new files, then deletes the old closed files. `technical-details.md` in that package walks the record format, operations, and test command.
+- [Bitcask key-value store](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week5/bitcask/). This is a single-threaded append-only store. `put` writes a record to the active `data-<id>.log`. `get` follows an in-memory keydir. `delete` appends a tombstone. The store closes the active file at a size limit and opens a new file. On startup the store replays the logs. If the newest file ends in a partial record, the store truncates that end.
+- `merge()` copies only live records from closed files into new files. It then deletes the old closed files. `technical-details.md` in that package explains the record format, the operations, and the test command.
 
-## Multi-threaded TCP (RUST)
+## Multi-threaded TCP in Rust
 
-- [Multi-threaded TCP servers](Rustom/system-design-arpit-bh/week5/multithreadedtcp) — three small Rust TCP servers that speak `ping`/`pong`: one connection on one thread, one OS thread per connection, and one thread with epoll for many connections.
-- The first two run with `cargo test` on this Mac. The epoll server is compiled and tested in a Linux Docker container because macOS has no epoll.
+- [Multi-threaded TCP servers](Rustom/system-design-arpit-bh/week5/multithreadedtcp). Three small Rust TCP servers answer `ping` with `pong`. The first server handles one connection on one thread. The second server uses one operating system thread per connection. The third server uses one thread and epoll for many connections.
+- The first two servers run with `cargo test` on this Mac. The epoll server needs Linux. That server is compiled and tested in a Linux Docker container.

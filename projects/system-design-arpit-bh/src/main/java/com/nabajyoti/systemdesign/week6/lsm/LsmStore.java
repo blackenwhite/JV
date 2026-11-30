@@ -8,6 +8,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
+import java.nio.file.DirectoryStream;
+import java.util.Comparator;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class LsmStore implements Closeable {
 
@@ -15,6 +19,11 @@ public final class LsmStore implements Closeable {
     private final Memtable memtable = new Memtable();
     private final List<SsTable> runs = new ArrayList<>();
     private long nextRunId = 1;
+    private static final Pattern RUN_FILE = Pattern.compile("run-(\\d+)\\.sst");
+    private boolean closed;
+    private int lastGetRunsProbed;
+    private int lastGetDiskReads;
+    private long lastFlushBytesWritten;
 
     private LsmStore (Path directory) {
         this.directory = directory;
@@ -22,25 +31,34 @@ public final class LsmStore implements Closeable {
 
     public static LsmStore open(Path directory) throws IOException {
         Files.createDirectories(directory);
-        return new LsmStore(directory);
+        LsmStore store = new LsmStore(directory);
+        store.recover();
+        return store;
     }
 
     public void put(int key, int value) {
+        ensureOpen();
         memtable.put(key, value);
     }
 
     public void delete(int key) {
+        ensureOpen();
         memtable.delete(key);
     }
 
     public Optional<Integer> get(int key) throws IOException {
+        ensureOpen();
+        lastGetRunsProbed = 0;
+        lastGetDiskReads = 0;
         Optional<Entry> inMemtable = memtable.entry(key);
         if(inMemtable.isPresent()) {
             return visible(inMemtable.get());
         }
 
         for(int i=runs.size()-1; i>=0;i--) {
+            lastGetRunsProbed++;
             Optional<Entry> inRun = runs.get(i).get(key);
+            lastGetDiskReads += runs.get(i).lastDiskReads();
             if(inRun.isPresent()) {
                 return visible(inRun.get());
             }
@@ -49,47 +67,36 @@ public final class LsmStore implements Closeable {
 
     }
 
-    public void flush() throws IOException {
-        if(memtable.isEmpty()) {
-            return;
-        }
-        long id = nextRunId;
-        Path tmp = directory.resolve("run-" + id + ".sst.tmp");
-        Path sst = directory.resolve("run-" + id + ".sst");
-        SsTable.write(tmp, memtable.snapshot());
-
-        try(FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
-            channel.force(true);
-        }
-
-        Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
-        runs.add(SsTable.open(sst));
-        memtable.clear();
-        nextRunId++;
-    }
-
     @Override
     public void close() throws IOException {
-        IOException failure = null;
-        for (SsTable run: runs) {
-            try {
-                run.close();
-            } catch (IOException e) {
-                if(failure == null) {
-                    failure = e;
-                } else {
-                    failure.addSuppressed(e);
+        if (closed) {
+            return;
+        }
+        try {
+            flush();
+            IOException failure = null;
+            for (SsTable run : runs) {
+                try {
+                    run.close();
+                } catch (IOException e) {
+                    if (failure == null) {
+                        failure = e;
+                    } else {
+                        failure.addSuppressed(e);
+                    }
                 }
             }
-        }
-
-        runs.clear();
-        if(failure != null) {
-            throw failure;
+            runs.clear();
+            if (failure != null) {
+                throw failure;
+            }
+        } finally {
+            closed = true;
         }
     }
 
     public NavigableMap<Integer, Integer> range(int lo, int hi) throws IOException {
+        ensureOpen();
         if (lo > hi) {
             throw new IllegalArgumentException("lo > hi");
         }
@@ -114,5 +121,88 @@ public final class LsmStore implements Closeable {
             case Entry.Tombstone ignored -> Optional.empty();
             case Entry.Value  live -> Optional.of(live.value());
         };
+    }
+
+//    used by recovery tests to inject a crash
+
+    public void flush() throws IOException {
+        flush(FlushCrashPoint.NEVER);
+    }
+    public void flush(FlushCrashPoint crashAt) throws IOException {
+        ensureOpen();
+        lastFlushBytesWritten = 0;
+        if (memtable.isEmpty()) {
+            return;
+        }
+        long id = nextRunId;
+        Path tmp = directory.resolve("run-" + id + ".sst.tmp");
+        Path sst = directory.resolve("run-" + id + ".sst");
+        SsTable.write(tmp, memtable.snapshot());
+        lastFlushBytesWritten = Files.size(tmp);
+        crashIf(crashAt, FlushCrashPoint.AFTER_WRITE_TMP);
+        try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+        crashIf(crashAt, FlushCrashPoint.AFTER_FSYNC);
+        Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
+        crashIf(crashAt, FlushCrashPoint.AFTER_RENAME);
+        runs.add(SsTable.open(sst));
+        crashIf(crashAt, FlushCrashPoint.AFTER_ADD_RUN);
+        memtable.clear();
+        nextRunId++;
+    }
+    private static void crashIf(FlushCrashPoint actual, FlushCrashPoint point) {
+        if (actual == point) {
+            throw new InjectedFlushCrash(point);
+        }
+    }
+
+    private void recover() throws IOException {
+        List<Path> tmpFiles = new ArrayList<>();
+        List<RunFile> found = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory)) {
+            for (Path path : stream) {
+                String name = path.getFileName().toString();
+                if (name.endsWith(".tmp")) {
+                    tmpFiles.add(path);
+                    continue;
+                }
+                Matcher matcher = RUN_FILE.matcher(name);
+                if (matcher.matches()) {
+                    found.add(new RunFile(Long.parseLong(matcher.group(1)), path));
+                }
+            }
+        }
+        for (Path tmp : tmpFiles) {
+            Files.deleteIfExists(tmp);
+        }
+        found.sort(Comparator.comparingLong(RunFile::id));
+        for (RunFile run : found) {
+            runs.add(SsTable.open(run.path()));
+        }
+        if (!found.isEmpty()) {
+            nextRunId = found.getLast().id() + 1;
+        }
+    }
+
+    public int lastGetRunsProbed() {
+        return lastGetRunsProbed;
+    }
+
+    public int lastGetDiskReads() {
+        return lastGetDiskReads;
+    }
+
+    public long lastFlushBytesWritten() {
+        return lastFlushBytesWritten;
+    }
+
+    private void ensureOpen() {
+        if (closed) {
+            throw new IllegalStateException("closed");
+        }
+    }
+
+    private record RunFile(long id, Path path) {
     }
 }
