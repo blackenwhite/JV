@@ -30,6 +30,10 @@ I1 is only as strong as its op generator. The generator must produce all of thes
 | Clear the memtable before the rename | R3 | I2 |
 
 
+## **Fixes after Review**
+
+
+I2 gap found in review: `flush()` read `nextRunId` but incremented it only after the rename, so a failure at `AFTER_RENAME` left the id unchanged and the next flush overwrote the existing run with `ATOMIC_MOVE` (measured as `run-1.sst` growing from 17 to 26 bytes). The new `flushAfterCrashDoesNotReuseTheCrashedFlushId` test in `LsmStoreRecoveryTest` failed before the fix and passes after it. The fix reserves the id before writing the `.tmp` with `long id = nextRunId++` and removes the trailing increment, so a retry after a partial flush targets a new run, and all 61 LSM tests pass.
 
 ## Scope fence
 

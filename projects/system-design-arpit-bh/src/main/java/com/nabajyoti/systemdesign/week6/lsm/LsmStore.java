@@ -134,7 +134,7 @@ public final class LsmStore implements Closeable {
         if (memtable.isEmpty()) {
             return;
         }
-        long id = nextRunId;
+        long id = nextRunId++;
         Path tmp = directory.resolve("run-" + id + ".sst.tmp");
         Path sst = directory.resolve("run-" + id + ".sst");
         SsTable.write(tmp, memtable.snapshot());
@@ -149,7 +149,6 @@ public final class LsmStore implements Closeable {
         runs.add(SsTable.open(sst));
         crashIf(crashAt, FlushCrashPoint.AFTER_ADD_RUN);
         memtable.clear();
-        nextRunId++;
     }
     private static void crashIf(FlushCrashPoint actual, FlushCrashPoint point) {
         if (actual == point) {
