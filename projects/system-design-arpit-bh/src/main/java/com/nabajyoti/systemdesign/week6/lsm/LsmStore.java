@@ -205,6 +205,14 @@ public final class LsmStore implements Closeable {
         return lastFlushBytesWritten;
     }
 
+    public int memtableSize() {
+        return memtable.size();
+    }
+
+    public int runCount() {
+        return runs.size();
+    }
+
     private void ensureOpen() {
         if (closed) {
             throw new IllegalStateException("closed");

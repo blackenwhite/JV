@@ -29,21 +29,28 @@ public final class LsmCommandRunner {
             switch (parts[0]) {
                 case "p" -> store.put(parseInt(parts, 1), parseInt(parts, 2));
                 case "d" -> store.delete(parseInt(parts, 1));
-                case "s" -> store.flush();
+                case "s" -> output
+                        .append(String.valueOf(store.memtableSize()))
+                        .append(' ')
+                        .append(String.valueOf(store.runCount()))
+                        .append('\n');
                 case "g" -> {
                     Optional<Integer> value = store.get(parseInt(parts, 1));
-                    output.append(value.map(String::valueOf).orElse("empty"));
+                    output.append(value.map(String::valueOf).orElse(""));
                     output.append('\n');
                 }
                 case "r" -> {
                     NavigableMap<Integer, Integer> range =
                             store.range(parseInt(parts, 1), parseInt(parts, 2));
+                    boolean first = true;
                     for (var entry : range.entrySet()) {
-                        output.append(String.valueOf(entry.getKey()));
-                        output.append(' ');
-                        output.append(String.valueOf(entry.getValue()));
-                        output.append('\n');
+                        if (!first) {
+                            output.append(' ');
+                        }
+                        output.append(String.valueOf(entry.getKey())).append(':').append(String.valueOf(entry.getValue()));
+                        first = false;
                     }
+                    output.append('\n');
                 }
                 default -> throw new IllegalArgumentException("unknown command " + parts[0]);
             }

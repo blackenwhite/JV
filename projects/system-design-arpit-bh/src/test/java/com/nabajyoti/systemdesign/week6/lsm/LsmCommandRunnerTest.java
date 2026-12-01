@@ -29,6 +29,6 @@ class LsmCommandRunnerTest {
         try (LsmStore store = LsmStore.open(directory)) {
             LsmCommandRunner.run(store, new StringReader(script), output);
         }
-        assertEquals("empty\n20\n2 20\n", output.toString());
+        assertEquals("2 0\n\n20\n2:20\n", output.toString());
     }
 }
