@@ -19,6 +19,7 @@ public final class LsmStore implements Closeable {
     private final Memtable memtable = new Memtable();
     private final List<SsTable> runs = new ArrayList<>();
     private long nextRunId = 1;
+    static final int MEMTABLE_RECORD_LIMIT = 1000;
     private static final Pattern RUN_FILE = Pattern.compile("run-(\\d+)\\.sst");
     private boolean closed;
     private int lastGetRunsProbed;
@@ -36,14 +37,22 @@ public final class LsmStore implements Closeable {
         return store;
     }
 
-    public void put(int key, int value) {
+    public void put(int key, int value) throws IOException {
         ensureOpen();
         memtable.put(key, value);
+        flushIfFull();
     }
 
-    public void delete(int key) {
+    public void delete(int key) throws IOException {
         ensureOpen();
         memtable.delete(key);
+        flushIfFull();
+    }
+
+    private void flushIfFull() throws IOException {
+        if (memtable.size() >= MEMTABLE_RECORD_LIMIT) {
+            flush();
+        }
     }
 
     public Optional<Integer> get(int key) throws IOException {

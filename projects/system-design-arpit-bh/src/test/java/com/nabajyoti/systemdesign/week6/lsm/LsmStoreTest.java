@@ -249,4 +249,47 @@ class LsmStoreTest {
             assertEquals(0L, store.lastFlushBytesWritten());
         }
     }
+
+    @Test
+    void putTriggersFlushAtTheRecordLimit() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < LsmStore.MEMTABLE_RECORD_LIMIT - 1; i++) {
+                store.put(i, i * 10);
+            }
+            assertFalse(Files.exists(directory.resolve("run-1.sst")));
+
+            store.put(LsmStore.MEMTABLE_RECORD_LIMIT - 1, 9990);
+
+            assertTrue(Files.exists(directory.resolve("run-1.sst")));
+            assertEquals(Optional.of(9990), store.get(LsmStore.MEMTABLE_RECORD_LIMIT - 1));
+        }
+        try (LsmStore store = LsmStore.open(directory)) {
+            assertEquals(Optional.of(0), store.get(0));
+        }
+    }
+
+    @Test
+    void deleteCountsTowardsTheFlushLimit() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < LsmStore.MEMTABLE_RECORD_LIMIT - 1; i++) {
+                store.put(i, i);
+            }
+
+            store.delete(LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+
+            assertTrue(Files.exists(directory.resolve("run-1.sst")));
+            assertTrue(store.get(LsmStore.MEMTABLE_RECORD_LIMIT - 1).isEmpty());
+        }
+    }
+
+    @Test
+    void overwritesDoNotTriggerAFlush() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < LsmStore.MEMTABLE_RECORD_LIMIT * 2; i++) {
+                store.put(1, i);
+            }
+
+            assertFalse(Files.exists(directory.resolve("run-1.sst")));
+        }
+    }
 }
