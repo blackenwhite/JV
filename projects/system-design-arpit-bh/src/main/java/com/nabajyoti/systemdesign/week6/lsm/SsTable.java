@@ -137,9 +137,17 @@ public final class SsTable implements Closeable {
             throw new IllegalArgumentException("lo > hi");
         }
         TreeMap<Integer, Entry> inRange = new TreeMap<>();
-        for (int i = 0; i < recordCount; i++) {
+        if (recordCount == 0) {
+            return inRange;
+        }
+        int page = fences.pageFor(lo);
+        int start = page * RecordFormat.PAGE_RECORDS;
+        for (int i = start; i < recordCount; i++) {
             SstRecord record = read(i);
-            if (Integer.compare(record.key(), lo) >= 0 && Integer.compare(record.key(), hi) < 0) {
+            if (Integer.compare(record.key(), hi) >= 0) {
+                break;
+            }
+            if (Integer.compare(record.key(), lo) >= 0) {
                 inRange.put(record.key(), record.entry());
             }
         }

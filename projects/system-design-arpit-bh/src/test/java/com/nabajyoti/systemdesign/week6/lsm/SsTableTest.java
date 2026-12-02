@@ -246,4 +246,79 @@ class SsTableTest {
             assertEquals(Optional.of(new Entry.Value(454)), table.get(454));
         }
     }
+
+    // Range starting on the last key of a page continues into the next page.
+    @Test
+    void rangeStartsOnLastKeyOfAPageAndCrossesIntoTheNextPage() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS + 45;
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            NavigableMap<Integer, Entry> range = table.entriesInRange(454, 457);
+            assertEquals(3, range.size());
+            assertEquals(new Entry.Value(454), range.get(454));
+            assertEquals(new Entry.Value(455), range.get(455));
+            assertEquals(new Entry.Value(456), range.get(456));
+        }
+    }
+
+    // Range starting on the first key of a page includes that key and later keys before hi.
+    @Test
+    void rangeStartsOnFirstKeyOfAPage() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS + 45;
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            NavigableMap<Integer, Entry> range = table.entriesInRange(455, 458);
+            assertEquals(3, range.size());
+            assertEquals(new Entry.Value(455), range.get(455));
+            assertEquals(new Entry.Value(456), range.get(456));
+            assertEquals(new Entry.Value(457), range.get(457));
+            assertFalse(range.containsKey(454));
+        }
+    }
+
+    // Range still keeps a tombstone when that key sits on a page start.
+    @Test
+    void rangeKeepsTombstoneOnPageBoundary() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS + 1;
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        records.put(455, new Entry.Tombstone());
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            NavigableMap<Integer, Entry> range = table.entriesInRange(454, 456);
+            assertEquals(2, range.size());
+            assertEquals(new Entry.Value(454), range.get(454));
+            assertInstanceOf(Entry.Tombstone.class, range.get(455));
+        }
+    }
+
+    // Half-open [lo, hi) is empty when lo equals hi, even if that key exists.
+    @Test
+    void rangeIsEmptyWhenLoEqualsHi() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        records.put(10, new Entry.Value(1));
+        records.put(20, new Entry.Value(2));
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertTrue(table.entriesInRange(10, 10).isEmpty());
+        }
+    }
 }
