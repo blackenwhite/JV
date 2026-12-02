@@ -42,6 +42,18 @@ class LsmStoreRecoveryTest {
     }
 
     @Test
+    void openDeletesUnlistedRunFile() throws Exception {
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        records.put(99, new Entry.Value(990));
+        SsTable.write(directory.resolve("run-99.sst"), records);
+
+        try (LsmStore store = LsmStore.open(directory)) {
+            assertEquals(Optional.empty(), store.get(99));
+        }
+        assertFalse(Files.exists(directory.resolve("run-99.sst")));
+    }
+
+    @Test
     void putAfterCloseThrows() throws Exception {
         LsmStore store = LsmStore.open(directory);
         store.close();
@@ -67,6 +79,11 @@ class LsmStoreRecoveryTest {
     @Test
     void crashAfterAddRunReopensAsNewState() throws Exception {
         assertReopenAfterCrash(FlushCrashPoint.AFTER_ADD_RUN, true);
+    }
+
+    @Test
+    void crashAfterRunRenamedReopensAsOldState() throws Exception {
+        assertReopenAfterCrash(FlushCrashPoint.AFTER_RUN_RENAME, false);
     }
 
     @Test
