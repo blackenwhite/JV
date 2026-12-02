@@ -9,7 +9,6 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.nio.file.DirectoryStream;
-import java.util.Comparator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -17,16 +16,16 @@ public final class LsmStore implements Closeable {
 
     private final Path directory;
     private final Memtable memtable = new Memtable();
-    private final List<SsTable> runs = new ArrayList<>();
     private long nextRunId = 1;
     private Manifest manifest = Manifest.empty();
-    private int nextLevel = 1;
     static final int MEMTABLE_RECORD_LIMIT = 1000;
+    static final int FLUSH_LEVEL = 1;
     private static final Pattern RUN_FILE = Pattern.compile("run-(\\d+)\\.sst");
     private boolean closed;
     private int lastGetRunsProbed;
     private int lastGetDiskReads;
     private long lastFlushBytesWritten;
+    private final NavigableMap<Integer, SsTable> runs = new TreeMap<>();
 
     private LsmStore (Path directory) {
         this.directory = directory;
@@ -66,11 +65,11 @@ public final class LsmStore implements Closeable {
             return visible(inMemtable.get());
         }
 
-        for(int i=runs.size()-1; i>=0;i--) {
+        for (SsTable run : runs.values()) {
             lastGetRunsProbed++;
-            Optional<Entry> inRun = runs.get(i).get(key);
-            lastGetDiskReads += runs.get(i).lastDiskReads();
-            if(inRun.isPresent()) {
+            Optional<Entry> inRun = run.get(key);
+            lastGetDiskReads += run.lastDiskReads();
+            if (inRun.isPresent()) {
                 return visible(inRun.get());
             }
         }
@@ -86,7 +85,7 @@ public final class LsmStore implements Closeable {
         try {
             flush();
             IOException failure = null;
-            for (SsTable run : runs) {
+            for (SsTable run : runs.values()) {
                 try {
                     run.close();
                 } catch (IOException e) {
@@ -113,8 +112,8 @@ public final class LsmStore implements Closeable {
         }
         TreeMap<Integer, Entry> newest = new TreeMap<>();
         newest.putAll(memtable.snapshot().subMap(lo, hi));
-        for (int i = runs.size() - 1; i >= 0; i--) {
-            for (var record : runs.get(i).entriesInRange(lo, hi).entrySet()) {
+        for (SsTable run : runs.values()) {
+            for (var record : run.entriesInRange(lo, hi).entrySet()) {
                 newest.putIfAbsent(record.getKey(), record.getValue());
             }
         }
@@ -139,16 +138,27 @@ public final class LsmStore implements Closeable {
     public void flush() throws IOException {
         flush(FlushCrashPoint.NEVER);
     }
+
+
     public void flush(FlushCrashPoint crashAt) throws IOException {
         ensureOpen();
         lastFlushBytesWritten = 0;
         if (memtable.isEmpty()) {
             return;
         }
+        Long supersededRunId = manifest.runIdAt(FLUSH_LEVEL).orElse(null);
+        NavigableMap<Integer, Entry> records = memtable.snapshot();
+        if (supersededRunId != null) {
+            String supersededFile = "run-" + supersededRunId + ".sst";
+            try (SsTable old = SsTable.open(directory.resolve(supersededFile))) {
+                records = Compaction.merge(records, old.allEntries(), false);
+            }
+        }
+
         long id = nextRunId++;
         Path tmp = directory.resolve("run-" + id + ".sst.tmp");
         Path sst = directory.resolve("run-" + id + ".sst");
-        SsTable.write(tmp, memtable.snapshot());
+        SsTable.write(tmp, records);
         lastFlushBytesWritten = Files.size(tmp);
         crashIf(crashAt, FlushCrashPoint.AFTER_WRITE_TMP);
         try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
@@ -157,13 +167,76 @@ public final class LsmStore implements Closeable {
         crashIf(crashAt, FlushCrashPoint.AFTER_FSYNC);
         Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
         crashIf(crashAt, FlushCrashPoint.AFTER_RUN_RENAME);
-        manifest = manifest.withRun(nextLevel++, id);
+
+        manifest = manifest.withRun(FLUSH_LEVEL, id);
         Manifest.write(directory, manifest);
         crashIf(crashAt, FlushCrashPoint.AFTER_RENAME);
-        runs.add(SsTable.open(sst));
+
+        SsTable stale = runs.put(FLUSH_LEVEL, SsTable.open(sst));
+        if (stale != null) {
+            stale.close();
+        }
+        if (supersededRunId != null) {
+            Files.deleteIfExists(directory.resolve("run-" + supersededRunId + ".sst"));
+        }
         crashIf(crashAt, FlushCrashPoint.AFTER_ADD_RUN);
         memtable.clear();
+        cascadeFrom(FLUSH_LEVEL);
     }
+
+    private void cascadeFrom(int level) throws IOException {
+        while (true) {
+            SsTable run = runs.get(level);
+            if (run == null || run.recordCount() <= Compaction.recordCapacity(level)) {
+                return;
+            }
+            compactInto(level);
+            level++;
+        }
+    }
+
+    private void compactInto(int level) throws IOException {
+        int target = level + 1;
+        SsTable newer = runs.get(level);
+        SsTable older = runs.get(target);
+
+        NavigableMap<Integer, Entry> newerRecords = newer.allEntries();
+        NavigableMap<Integer, Entry> olderRecords =
+                older == null ? new TreeMap<>() : older.allEntries();
+        boolean dropTombstones = target >= manifest.bottomLevel();
+        NavigableMap<Integer, Entry> merged =
+                Compaction.merge(newerRecords, olderRecords, dropTombstones);
+
+        long id = nextRunId++;
+        Path tmp = directory.resolve("run-" + id + ".sst.tmp");
+        Path sst = directory.resolve("run-" + id + ".sst");
+        SsTable.write(tmp, merged);
+        try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+        Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
+
+        Long supersededNewer = manifest.runIdAt(level).orElse(null);
+        Long supersededOlder = manifest.runIdAt(target).orElse(null);
+        manifest = manifest.withRun(target, id).withoutLevel(level);
+        Manifest.write(directory, manifest);
+
+        runs.remove(level);
+        newer.close();
+        SsTable displaced = runs.put(target, SsTable.open(sst));
+        if (displaced != null) {
+            displaced.close();
+        }
+        deleteRunFile(supersededNewer);
+        deleteRunFile(supersededOlder);
+    }
+
+    private void deleteRunFile(Long runId) throws IOException {
+        if (runId != null) {
+            Files.deleteIfExists(directory.resolve("run-" + runId + ".sst"));
+        }
+    }
+
     private static void crashIf(FlushCrashPoint actual, FlushCrashPoint point) {
         if (actual == point) {
             throw new InjectedFlushCrash(point);
@@ -193,7 +266,6 @@ public final class LsmStore implements Closeable {
         if (persisted.isEmpty()) {
             manifest = Manifest.empty();
             nextRunId = 1;
-            nextLevel = 1;
             for (Path run : runFiles) {
                 Files.deleteIfExists(run);
             }
@@ -201,7 +273,6 @@ public final class LsmStore implements Closeable {
         }
         manifest = persisted.get();
         nextRunId = manifest.nextRunId();
-        nextLevel = manifest.runIdByLevel().isEmpty() ? 1 : manifest.bottomLevel() + 1;
         Set<Long> listed = new HashSet<>(manifest.runIdByLevel().values());
         for (Path run : runFiles) {
             Matcher matcher = RUN_FILE.matcher(run.getFileName().toString());
@@ -213,10 +284,9 @@ public final class LsmStore implements Closeable {
                 Files.deleteIfExists(run);
             }
         }
-        List<Long> runIds = new ArrayList<>(listed);
-        runIds.sort(Comparator.naturalOrder());
-        for (long runId : runIds) {
-            runs.add(SsTable.open(directory.resolve("run-" + runId + ".sst")));
+        for (var assignment : manifest.runIdByLevel().entrySet()) {
+            long runId = assignment.getValue();
+            runs.put(assignment.getKey(), SsTable.open(directory.resolve("run-" + runId + ".sst")));
         }
     }
 

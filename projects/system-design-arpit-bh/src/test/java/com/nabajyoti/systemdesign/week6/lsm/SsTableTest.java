@@ -16,6 +16,30 @@ class SsTableTest {
     @TempDir
     Path directory;
 
+    @Test
+    void allEntriesReturnsEveryRecordIncludingMaxValue() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        records.put(Integer.MIN_VALUE, new Entry.Value(1));
+        records.put(Integer.MAX_VALUE, new Entry.Value(2));
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertEquals(records, table.allEntries());
+        }
+    }
+
+    @Test
+    void allEntriesIsEmptyForAnEmptyRun() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertTrue(table.allEntries().isEmpty());
+        }
+    }
+
     // Writes one record to disk and checks that reading it back gives the same value.
     @Test
     void writeThenGetReturnsTheValue() throws Exception {

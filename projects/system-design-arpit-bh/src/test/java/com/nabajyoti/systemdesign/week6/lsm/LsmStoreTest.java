@@ -16,6 +16,27 @@ class LsmStoreTest {
     @TempDir
     Path directory;
 
+    @Test
+    void secondFlushReplacesTheLevelOneRun() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            store.put(2, 20);
+            store.flush();
+
+            assertEquals(1, store.runCount(), "L1 holds one run, not one run per flush");
+            assertEquals(Optional.of(10), store.get(1));
+            assertEquals(Optional.of(20), store.get(2));
+
+            assertTrue(Files.exists(directory.resolve("run-2.sst")));
+            assertFalse(Files.exists(directory.resolve("run-1.sst")), "superseded run is deleted");
+
+            String manifest = Files.readString(directory.resolve("MANIFEST"));
+            assertTrue(manifest.contains("1 2"), "MANIFEST must list level 1 run 2: " + manifest);
+            assertFalse(manifest.contains("1 1"), "MANIFEST must not still list run 1: " + manifest);
+        }
+    }
+
     // Checks that a value put into the store can be read back from the memtable.
     @Test
     void putThenGetReadsTheMemtable() throws Exception {
@@ -291,5 +312,154 @@ class LsmStoreTest {
 
             assertFalse(Files.exists(directory.resolve("run-1.sst")));
         }
+    }
+
+    @Test
+    void twelveThousandPutsLeaveOneRunAtLevelOneAndOneAtLevelTwo() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < 12_000; i++) {
+                store.put(i, i * 2);
+            }
+
+            assertEquals(2, store.runCount(), "compaction keeps one run per level");
+
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            assertEquals(2, manifest.runIdByLevel().size(), "one run per level: " + manifest.format());
+            assertEquals(2, manifest.bottomLevel());
+
+            try (SsTable levelOne = openListedRun(manifest, 1)) {
+                assertTrue(levelOne.recordCount() <= Compaction.recordCapacity(1),
+                        "L1 stayed within its capacity, was " + levelOne.recordCount());
+            }
+            try (SsTable levelTwo = openListedRun(manifest, 2)) {
+                assertTrue(levelTwo.recordCount() > Compaction.recordCapacity(1),
+                        "L2 holds the overflow, was " + levelTwo.recordCount());
+            }
+
+            assertEquals(Optional.of(0), store.get(0));
+            assertEquals(Optional.of(23_998), store.get(11_999));
+            assertEquals(12_000, store.range(0, 12_000).size());
+        }
+    }
+
+    @Test
+    void compactionKeepsADeletedKeyDeleted() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(0, 100);
+            for (int i = 1; i <= 11_000; i++) {
+                store.put(i, i);
+            }
+            assertEquals(Optional.of(100), store.get(0), "key 0 must now sit in the compacted bottom run");
+
+            store.delete(0);
+            store.flush();
+
+            assertTrue(store.get(0).isEmpty());
+            assertFalse(store.range(0, 1).containsKey(0));
+        }
+    }
+
+    @Test
+    void aCompactedTombstoneSurvivesReopen() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(0, 100);
+            for (int i = 1; i <= 11_000; i++) {
+                store.put(i, i);
+            }
+            store.delete(0);
+            store.flush();
+        }
+
+        try (LsmStore reopened = LsmStore.open(directory)) {
+            assertTrue(reopened.get(0).isEmpty());
+            assertFalse(reopened.range(0, 1).containsKey(0));
+            assertEquals(Optional.of(11_000), reopened.get(11_000));
+        }
+    }
+
+    @Test
+    void aValueWrittenAfterCompactionWinsOverTheCompactedValue() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(0, 100);
+            for (int i = 1; i <= 11_000; i++) {
+                store.put(i, i);
+            }
+            store.put(0, 999);
+            store.flush();
+
+            assertEquals(Optional.of(999), store.get(0));
+            assertEquals(999, store.range(0, 1).get(0));
+        }
+    }
+
+    @Test
+    void aSecondCascadeMergesIntoTheExistingLevelTwoRun() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < 12_000; i++) {
+                store.put(i, i);
+            }
+            assertEquals(2, store.runCount());
+
+            for (int i = 12_000; i < 22_000; i++) {
+                store.put(i, i);
+            }
+
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            assertEquals(1, store.runCount(), "L1 is empty after the second cascade");
+            assertEquals(Optional.empty(), manifest.runIdAt(1));
+            try (SsTable levelTwo = openListedRun(manifest, 2)) {
+                assertEquals(22_000, levelTwo.recordCount(), "L2 merges both cascades, not just the newest");
+            }
+            assertEquals(Optional.of(0), store.get(0));
+            assertEquals(Optional.of(21_999), store.get(21_999));
+            assertEquals(22_000, store.range(0, 22_000).size());
+        }
+    }
+
+    @Test
+    void aCascadeLeavesOnlyTheRunFilesTheManifestLists() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < 11_000; i++) {
+                store.put(i, i);
+            }
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            List<String> listed = manifest.runIdByLevel().values().stream()
+                    .map(id -> "run-" + id + ".sst")
+                    .sorted()
+                    .toList();
+
+            List<String> onDisk;
+            try (var files = Files.list(directory)) {
+                onDisk = files.map(path -> path.getFileName().toString())
+                        .filter(name -> name.matches("run-\\d+\\.sst"))
+                        .sorted()
+                        .toList();
+            }
+
+            assertEquals(1, listed.size(), "the cascade emptied L1 into L2: " + manifest.format());
+            assertEquals(listed, onDisk, "the cascade deleted the run it superseded");
+        }
+    }
+
+    @Test
+    void everyListedRunStaysWithinItsLevelCapacity() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < 22_000; i++) {
+                store.put(i, i);
+            }
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            for (int level : manifest.runIdByLevel().keySet()) {
+                try (SsTable run = openListedRun(manifest, level)) {
+                    assertTrue(run.recordCount() <= Compaction.recordCapacity(level),
+                            "level " + level + " holds " + run.recordCount());
+                }
+            }
+            assertEquals(22_000, store.range(0, 22_000).size());
+        }
+    }
+
+    private SsTable openListedRun(Manifest manifest, int level) throws Exception {
+        long runId = manifest.runIdAt(level).orElseThrow();
+        return SsTable.open(directory.resolve("run-" + runId + ".sst"));
     }
 }

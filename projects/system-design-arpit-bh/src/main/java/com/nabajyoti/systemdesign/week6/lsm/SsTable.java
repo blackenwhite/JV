@@ -123,6 +123,15 @@ public final class SsTable implements Closeable {
         return recordCount;
     }
 
+    public NavigableMap<Integer, Entry> allEntries() throws IOException {
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        for (int i = 0; i < recordCount; i++) {
+            SstRecord record = read(i);
+            records.put(record.key(), record.entry());
+        }
+        return records;
+    }
+
     public int lastDiskReads() {
         return lastDiskReads;
     }

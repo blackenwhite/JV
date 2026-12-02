@@ -17,3 +17,4 @@ target/
 
 *handoff.md
 *.zed
+*.audit

@@ -108,17 +108,20 @@ class LsmStoreRecoveryTest {
         store.put(1, 10);
         assertThrows(InjectedFlushCrash.class, () -> store.flush(FlushCrashPoint.AFTER_RENAME));
 
-        Path firstRun = directory.resolve("run-1.sst");
-        byte[] afterCrash = Files.readAllBytes(firstRun);
-
         store.put(2, 20);
         store.flush();
 
-        assertArrayEquals(afterCrash, Files.readAllBytes(firstRun), "existing run must not change");
         assertTrue(Files.exists(directory.resolve("run-2.sst")), "next flush must create a new run");
+        assertFalse(Files.exists(directory.resolve("run-1.sst.tmp")), "no temp file is left behind");
         assertEquals(Optional.of(10), store.get(1));
         assertEquals(Optional.of(20), store.get(2));
         store.close();
+
+        try (LsmStore reopened = LsmStore.open(directory)) {
+            assertEquals(Optional.of(10), reopened.get(1));
+            assertEquals(Optional.of(20), reopened.get(2));
+            assertEquals(1, reopened.runCount());
+        }
     }
 
     private void assertReopenAfterCrash(FlushCrashPoint point, boolean flushCompleted) throws Exception {
