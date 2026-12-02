@@ -137,4 +137,20 @@ class LsmStoreRecoveryTest {
         }
         return model.subMap(1, 3).equals(store.range(1, 3));
     }
+
+    @Test
+    void flushPersistsManifestListingTheRun() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+
+            Path manifest = directory.resolve("MANIFEST");
+            assertTrue(Files.exists(manifest), "MANIFEST must exist after flush");
+            String text = Files.readString(manifest);
+            assertTrue(text.contains("nextRunId 2"), "MANIFEST must advance nextRunId: " + text);
+            assertTrue(text.contains("1 1"), "MANIFEST must list level 1 run 1: " + text);
+
+            assertEquals(Optional.of(10), store.get(1));
+        }
+    }
 }
