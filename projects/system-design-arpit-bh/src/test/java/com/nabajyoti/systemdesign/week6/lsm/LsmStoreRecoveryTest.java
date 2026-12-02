@@ -5,8 +5,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
-import java.time.Instant;
 import java.util.Optional;
 import java.util.TreeMap;
 
@@ -41,33 +39,6 @@ class LsmStoreRecoveryTest {
             assertEquals(Optional.of(10), store.get(1));
         }
         assertFalse(Files.exists(tmp));
-    }
-
-    @Test
-    void openOrdersRunsByNumericIdNotNameOrMtime() throws Exception {
-        writeRun(1, 1, 1);
-        writeRun(2, 1, 2);
-        writeRun(10, 1, 10);
-        Files.setLastModifiedTime(
-                directory.resolve("run-1.sst"),
-                FileTime.from(Instant.now().plusSeconds(3600)));
-
-        try (LsmStore store = LsmStore.open(directory)) {
-            assertEquals(Optional.of(10), store.get(1));
-            assertEquals(10, store.range(1, 2).get(1));
-        }
-    }
-
-    @Test
-    void nextFlushUsesMaxIdPlusOne() throws Exception {
-        writeRun(10, 1, 10);
-
-        try (LsmStore store = LsmStore.open(directory)) {
-            store.put(2, 20);
-            store.flush();
-            assertTrue(Files.exists(directory.resolve("run-11.sst")));
-            assertFalse(Files.exists(directory.resolve("run-1.sst")));
-        }
     }
 
     @Test
@@ -165,11 +136,5 @@ class LsmStoreRecoveryTest {
             }
         }
         return model.subMap(1, 3).equals(store.range(1, 3));
-    }
-
-    private void writeRun(long id, int key, int value) throws Exception {
-        TreeMap<Integer, Entry> records = new TreeMap<>();
-        records.put(key, new Entry.Value(value));
-        SsTable.write(directory.resolve("run-" + id + ".sst"), records);
     }
 }

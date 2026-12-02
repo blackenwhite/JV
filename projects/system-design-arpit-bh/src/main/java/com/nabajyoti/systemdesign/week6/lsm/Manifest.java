@@ -1,11 +1,19 @@
 package com.nabajyoti.systemdesign.week6.lsm;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 
 public final class Manifest {
 
@@ -117,4 +125,28 @@ public final class Manifest {
         }
         return new Manifest(nextRunId, runIdByLevel);
     }
+
+    public static void write(Path directory, Manifest manifest) throws IOException {
+        Path tmp = directory.resolve(FILE_NAME + ".tmp");
+        Path file = directory.resolve(FILE_NAME);
+        byte[] bytes = manifest.format().getBytes(StandardCharsets.UTF_8);
+        try (FileChannel channel = FileChannel.open(
+                tmp,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
+                StandardOpenOption.WRITE)) {
+            channel.write(ByteBuffer.wrap(bytes));
+            channel.force(true);
+        }
+        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    public static Optional<Manifest> read(Path directory) throws IOException {
+        Path file = directory.resolve(FILE_NAME);
+        if (!Files.exists(file)) {
+            return Optional.empty();
+        }
+        return Optional.of(Manifest.parse(Files.readString(file)));
+    }
+
 }
