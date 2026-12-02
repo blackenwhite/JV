@@ -4,6 +4,7 @@ Items that are not Week 3 work. Do not build these unless the decision log's Wee
 | --- | --- | --- |
 | Tiering or lazy leveling as a second compaction policy | Week 3 is leveling only: one run per level, size ratio 10. A second policy would split tests and the crash story. | Stretch only if leveling, Bloom, fences, and I3 are done by Thursday |
 | Saving Bloom filters and fence pointers inside the run file | R6 rebuilds both from the run's keys on flush/merge and on open. A new file format is extra surface for crash tests this week. | Later, if open cost on large runs shows up in the baseline |
+| Binary search inside a fenced page on `get` | Week 3 `get` uses fences, then a linear scan of that page, same shape as `range`. Inner binary search would cut 9-byte `lastDiskReads` and would not change I1 answers. It is a later speed tweak, not this week's fence work. | Later, if `get` disk-read counts on large runs still look high after fences |
 | Partial compaction (merge one file at a time) | Leveling here has one run per level, so a merge already rewrites that whole level. | If a later week allows more than one run per level |
 | Opening a Week 2 directory that has run files and no `MANIFEST` | R4 says the manifest is the truth. A compatibility path would keep filename-order recover (R3) alive next to R4. | Not planned. Week 3 tests use a fresh directory. |
 | Background or concurrent compaction | Compaction runs inline inside the `put` (or `delete`) that overflows a level. Threads and locks are still out. | Not before a later concurrency week |

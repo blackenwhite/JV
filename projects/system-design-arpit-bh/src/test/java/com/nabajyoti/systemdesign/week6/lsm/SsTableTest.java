@@ -133,4 +133,117 @@ class SsTableTest {
             assertThrows(IllegalArgumentException.class, () -> table.entriesInRange(3, 1));
         }
     }
+
+    @Test
+    void writeThenGetWorksAcrossPageBoundaries() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS + 45; // 500 records → 2 pages
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i * 10));
+        }
+        SsTable.write(path, records);
+
+        long expected = (long) count * RecordFormat.RECORD_BYTES + RecordFormat.FOOTER_BYTES;
+        assertEquals(expected, Files.size(path));
+
+        try (SsTable table = SsTable.open(path)) {
+            assertEquals(count, table.recordCount());
+            assertEquals(Optional.of(new Entry.Value(0)), table.get(0));
+            assertEquals(Optional.of(new Entry.Value(4540)), table.get(454));
+            assertEquals(Optional.of(new Entry.Value(4550)), table.get(455));
+            assertEquals(Optional.of(new Entry.Value((count - 1) * 10)), table.get(count - 1));
+            assertTrue(table.get(count).isEmpty());
+        }
+    }
+
+    // Empty SST has no pages, so the fence index is empty.
+    @Test
+    void openBuildsEmptyFencesForEmptyFile() throws Exception {
+        Path path = directory.resolve("run.sst");
+        SsTable.write(path, new TreeMap<>());
+
+        try (SsTable table = SsTable.open(path)) {
+            assertEquals(0, table.fenceIndex().pageCount());
+        }
+    }
+
+    // One partial page → one fence whose first key is the first record key.
+    @Test
+    void openBuildsOneFenceForASinglePage() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        records.put(10, new Entry.Value(1));
+        records.put(20, new Entry.Value(2));
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertEquals(1, table.fenceIndex().pageCount());
+            assertEquals(10, table.fenceIndex().firstKey(0));
+        }
+    }
+
+    // Multi-page SST: fences are the first key of each page (indexes 0, 455, 910, ...).
+    @Test
+    void openBuildsFencesAtEachPageStart() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS * 2 + 10; // 3 pages
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            FenceIndex fences = table.fenceIndex();
+            assertEquals(3, fences.pageCount());
+            assertEquals(0, fences.firstKey(0));
+            assertEquals(455, fences.firstKey(1));
+            assertEquals(910, fences.firstKey(2));
+            assertEquals(0, fences.pageFor(454));
+            assertEquals(1, fences.pageFor(455));
+            assertEquals(2, fences.pageFor(910));
+        }
+    }
+
+
+    // get finds keys at page edges (0, 454, 455, 910, last) and misses just outside the file.
+    @Test
+    void getFindsPageBoundaryKeys() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS * 2 + 10; // 920 records, 3 pages
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i * 10));
+        }
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertEquals(Optional.of(new Entry.Value(0)), table.get(0));
+            assertEquals(Optional.of(new Entry.Value(4540)), table.get(454));
+            assertEquals(Optional.of(new Entry.Value(4550)), table.get(455));
+            assertEquals(Optional.of(new Entry.Value(9100)), table.get(910));
+            assertEquals(Optional.of(new Entry.Value((count - 1) * 10)), table.get(count - 1));
+            assertTrue(table.get(-1).isEmpty());
+            assertTrue(table.get(count).isEmpty());
+        }
+    }
+
+    // get still returns a tombstone when that key sits on a page start.
+    @Test
+    void getReturnsTombstoneAtPageBoundary() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        int count = RecordFormat.PAGE_RECORDS + 1; // 456 records: last of page 0 + first of page 1
+        for (int i = 0; i < count; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        records.put(455, new Entry.Tombstone());
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            assertInstanceOf(Entry.Tombstone.class, table.get(455).orElseThrow());
+            assertEquals(Optional.of(new Entry.Value(454)), table.get(454));
+        }
+    }
 }

@@ -16,21 +16,46 @@ public final class SsTable implements Closeable {
     private final FileChannel channel;
     private final int recordCount;
     private int lastDiskReads;
+    private final FenceIndex fences;
 
-    private SsTable(FileChannel channel, int recordCount) {
+    private SsTable(FileChannel channel, int recordCount, FenceIndex fences) {
         this.channel = channel;
         this.recordCount = recordCount;
+        this.fences = fences;
     }
 
+    public FenceIndex fenceIndex() {
+        return fences;
+    }
+
+    /*
+    * What this does:
+        • `page.put(...)` copies each encoded record into the buffer.
+        • When the buffer is full (`!hasRemaining()`), `flip` + `write` + `clear` flushes one full page.
+        • After the loop, if anything is left (partial last page), flush that too.
+        • Footer is still a separate write at the end, same as before.
+    * */
     public static void write(Path path, NavigableMap<Integer, Entry> records) throws IOException {
         try (FileChannel channel = FileChannel.open(
                 path,
                 StandardOpenOption.CREATE,
-                StandardOpenOption.TRUNCATE_EXISTING, // if that file already exists, wipe its contents first.
+                StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE)) {
+            ByteBuffer page = ByteBuffer.allocate(RecordFormat.PAGE_RECORDS * RecordFormat.RECORD_BYTES);
             for (Map.Entry<Integer, Entry> record : records.entrySet()) {
-                channel.write(ByteBuffer.wrap(RecordCodec.encode(record.getKey(), record.getValue())));
+                page.put(RecordCodec.encode(record.getKey(), record.getValue()));
+                if (!page.hasRemaining()) {
+                    page.flip();
+                    channel.write(page);
+                    page.clear();
+                }
             }
+
+            if (page.position() > 0) {
+                page.flip();
+                channel.write(page);
+            }
+
             channel.write(ByteBuffer.wrap(RecordCodec.encodeFooter(records.size())));
         }
     }
@@ -52,7 +77,19 @@ public final class SsTable implements Closeable {
             if (expected != size) {
                 throw new IllegalArgumentException("footer count does not match file size");
             }
-            return new SsTable(channel, recordCount);
+
+            // fence rebuild
+            int pageCount = (recordCount + RecordFormat.PAGE_RECORDS - 1) / RecordFormat.PAGE_RECORDS;
+            int[] firstKeys = new int[pageCount];
+            for (int page = 0; page < pageCount; page++) {
+                int index = page * RecordFormat.PAGE_RECORDS;
+                ByteBuffer buffer = ByteBuffer.allocate(RecordFormat.RECORD_BYTES);
+                long position = (long) index * RecordFormat.RECORD_BYTES;
+                readFully(channel, buffer, position);
+                firstKeys[page] = RecordCodec.decode(buffer.array()).key();
+            }
+
+            return new SsTable(channel, recordCount, new FenceIndex(firstKeys));
         } catch (Exception e) {
             channel.close();
             throw e;
@@ -61,20 +98,22 @@ public final class SsTable implements Closeable {
 
     public Optional<Entry> get(int key) throws IOException {
         lastDiskReads = 0;
-        int low = 0;
-        int high = recordCount - 1;
-        while (low <= high) {
-            int mid = low + (high - low) / 2;
+        if (recordCount == 0) {
+            return Optional.empty();
+        }
+        int page = fences.pageFor(key);
+        int start = page * RecordFormat.PAGE_RECORDS;
+        int end = Math.min(start + RecordFormat.PAGE_RECORDS, recordCount);
+
+        for (int i = start; i < end; i++) {
             lastDiskReads++;
-            SstRecord record = read(mid);
+            SstRecord record = read(i);
             int cmp = Integer.compare(key, record.key());
             if (cmp == 0) {
                 return Optional.of(record.entry());
             }
             if (cmp < 0) {
-                high = mid - 1;
-            } else {
-                low = mid + 1;
+                return Optional.empty();
             }
         }
         return Optional.empty();

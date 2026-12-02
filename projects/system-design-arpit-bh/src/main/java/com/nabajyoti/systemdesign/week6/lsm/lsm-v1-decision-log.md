@@ -27,7 +27,7 @@ I1 and I2 are unchanged in Week 3. Speed-ups must never change what `get` or `ra
 3. **R3, flush order:** write `.tmp` → fsync → rename → add to run list → clear memtable. `open()` deletes stray `.tmp` files. Week 2 also ordered runs by the id in the file name. Week 3 replaces that recover rule with R4.
 4. **R4, manifest is the truth:** a `MANIFEST` file lists which run ids live at which level. It's written like a run: `.tmp` → fsync → rename. On open, runs come from the manifest; run files it doesn't list are deleted.
 5. **R5, newer wins in a merge:** level 1 is newer than level 2, and so on. When two runs hold the same key, the merge keeps the version from the newer run.
-6. **R6, filters and fences are built from the run's own keys:** at flush/merge time and again on open. No separate file format this week.
+6. **R6, filters and fences are built from the run's own keys:** at flush/merge time and again on open. No separate file format this week. Week 3 `get`: fence → scan that page. Inner binary search on the page is parked; it must not change get/range answers.
 
 **Mutation check: each planted bug must turn a test red**
 
@@ -98,6 +98,7 @@ Week 2 shipped a correct but intentionally slow LSM: correctness proven by the m
 
 - Tiering or lazy leveling as a second policy (stretch only if done by Thursday)
 - Saving filters and fences inside the run file (rebuilding on open is fine at this size)
+- Binary search inside a fenced page on `get` (Week 3 scans the page; see PARKED.md)
 - Partial compaction (merging one file at a time instead of the whole level)
 - Opening Week 2 directories without a manifest (start from a fresh directory)
 - Background or concurrent compaction: compaction runs inline, inside the `put` that triggers it
