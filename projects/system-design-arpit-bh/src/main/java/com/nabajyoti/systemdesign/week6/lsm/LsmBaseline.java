@@ -16,8 +16,6 @@ import java.util.stream.Stream;
 public final class LsmBaseline {
 
     static final int RECORDS = 100_000;
-    static final int RUN_SIZE = 1_000;
-    static final int RUNS = RECORDS / RUN_SIZE;
     static final int RANGE_WIDTH = 10;
     static final int RANGE_OPS = 200;
     static final int GET_OPS = 200;
@@ -25,9 +23,9 @@ public final class LsmBaseline {
     static final int WARMUP_ITERATIONS = 3;
     static final int RECORDED_ITERATIONS = 5;
 
-    static final long RUN_BYTES =
-            (long) RUN_SIZE * RecordFormat.RECORD_BYTES + RecordFormat.FOOTER_BYTES;
-    static final long TOTAL_BYTES = (long) RUNS * RUN_BYTES;
+    static final String WA_SENTENCE =
+            "WA = bytesWrittenToRunFiles / (100_000 * 9). Run-file bytes only (records + footer). "
+                    + "Exclude MANIFEST. Do not compute WA from live file size after compaction.";
 
     private LsmBaseline() {
     }
@@ -62,9 +60,7 @@ public final class LsmBaseline {
             }
             double ingestMs = (System.nanoTime() - start) / 1e6;
 
-            check(store.runCount() == RUNS, "runCount " + store.runCount() + " != " + RUNS);
             check(store.memtableSize() == 0, "memtable not empty after ingest");
-            long bytesOnDisk = sstBytes(directory);
 
             long[] range = new long[RANGE_OPS];
             for (int i = 0; i < RANGE_OPS; i++) {
@@ -109,13 +105,17 @@ public final class LsmBaseline {
                 missRuns += store.lastGetRunsProbed();
                 missReads += store.lastGetDiskReads();
             }
-            check(missRuns == (long) GET_OPS * RUNS,
-                    "miss probed " + missRuns + " runs, expected " + (long) GET_OPS * RUNS);
+
+            checkWorkHappened(store, directory, missRuns);
+
+            int runCount = store.runCount();
+            long bytesWrittenToRunFiles = store.bytesWritten();
+            double writeAmp = writeAmplification(bytesWrittenToRunFiles);
 
             return new Iteration(index, ingestMs, new OpStats(range), new OpStats(hit), new OpStats(miss),
                     hitRuns / (double) GET_OPS, hitReads / (double) GET_OPS,
                     missRuns / (double) GET_OPS, missReads / (double) GET_OPS,
-                    store.runCount(), bytesOnDisk);
+                    runCount, bytesWrittenToRunFiles, writeAmp);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } finally {
@@ -131,27 +131,49 @@ public final class LsmBaseline {
         return key * 31 + 7;
     }
 
-    private static long sstBytes(Path directory) throws IOException {
-        long total = 0;
-        int count = 0;
-        try (Stream<Path> files = Files.list(directory)) {
-            for (Path file : files.toList()) {
-                String name = file.getFileName().toString();
-                check(!name.endsWith(".tmp"), "stray temp file " + name);
-                if (!name.startsWith("run-") || !name.endsWith(".sst")) {
-                    continue;
-                }
-                long size = Files.size(file);
-                check(size == RUN_BYTES,
-                        name + " is " + size + " bytes, expected " + RUN_BYTES);
-                total += size;
-                count++;
+    private static void checkWorkHappened(LsmStore store, Path directory, long missRuns) throws IOException {
+        int runCount = store.runCount();
+        check(store.memtableSize() == 0, "memtable not empty after ingest");
+        check(runCount == 2, "runCount " + runCount + " != 2");
+
+        Manifest manifest = Manifest.read(directory)
+                .orElseThrow(() -> new IllegalStateException("missing MANIFEST"));
+        List<Integer> sizes = levelSizes(directory);
+
+        check(manifest.runIdByLevel().size() == 2,
+                "manifest has " + manifest.runIdByLevel().size() + " runs, expected 2");
+        check(manifest.runIdAt(1).isPresent(), "missing L1 run");
+        check(manifest.runIdAt(2).isPresent(), "missing L2 run");
+        check(sizes.size() == 2, "levels " + sizes + ", expected one L1 + one L2");
+        check(sizes.get(0) > 0 && sizes.get(1) > 0, "empty level " + sizes);
+        check(sizes.get(0) <= Compaction.recordCapacity(1),
+                "L1 has " + sizes.get(0) + " records, cap " + Compaction.recordCapacity(1));
+        check(manifest.bottomLevel() == 2, "bottom level " + manifest.bottomLevel() + " != 2");
+        check(runCount == manifest.runIdByLevel().size(),
+                "runCount " + runCount + " != manifest size " + manifest.runIdByLevel().size());
+        check(missRuns < (long) GET_OPS * runCount,
+                "miss probed " + missRuns + " runs, expected < " + ((long) GET_OPS * runCount));
+    }
+
+    private static List<Integer> levelSizes(Path directory) throws IOException {
+        Manifest manifest = Manifest.read(directory)
+                .orElseThrow(() -> new IllegalStateException("missing MANIFEST"));
+        List<Integer> sizes = new ArrayList<>();
+        while (sizes.size() < manifest.bottomLevel()) {
+            sizes.add(0);
+        }
+        for (var assignment : manifest.runIdByLevel().entrySet()) {
+            int level = assignment.getKey();
+            long runId = assignment.getValue();
+            try (SsTable table = SsTable.open(directory.resolve("run-" + runId + ".sst"))) {
+                sizes.set(level - 1, table.recordCount());
             }
         }
-        check(count == RUNS, "found " + count + " run files, expected " + RUNS);
-        check(total == TOTAL_BYTES,
-                "runs total " + total + " bytes, expected " + TOTAL_BYTES);
-        return total;
+        return sizes;
+    }
+
+    private static double writeAmplification(long bytesWrittenToRunFiles) {
+        return bytesWrittenToRunFiles / ((double) RECORDS * RecordFormat.RECORD_BYTES);
     }
 
     private static void deleteRecursively(Path directory) throws IOException {
@@ -177,12 +199,14 @@ public final class LsmBaseline {
         summaryRow("range10", recorded, i -> i.range.medianMs(), "ms/op");
         summaryRow("get_hit", recorded, i -> i.hit.medianMs(), "ms/op");
         summaryRow("get_miss", recorded, i -> i.miss.medianMs(), "ms/op");
+        summaryRow("write_amp", recorded, i -> i.writeAmp, "x");
         System.out.printf(Locale.US, "get_hit  runs_probed_mean=%.1f disk_reads_mean=%.1f%n",
                 mean(recorded, i -> i.hitRunsProbed), mean(recorded, i -> i.hitDiskReads));
         System.out.printf(Locale.US, "get_miss runs_probed_mean=%.1f disk_reads_mean=%.1f%n",
                 mean(recorded, i -> i.missRunsProbed), mean(recorded, i -> i.missDiskReads));
-        System.out.printf(Locale.US, "anchors  runs=%d bytes=%d seed=%d%n",
-                recorded.getLast().runCount, recorded.getLast().bytesOnDisk, SEED);
+        System.out.printf(Locale.US, "anchors  runs=%d bytes_written=%d seed=%d%n",
+                recorded.getLast().runCount, recorded.getLast().bytesWritten, SEED);
+        System.out.println(WA_SENTENCE);
     }
 
     private static void summaryRow(String name, List<Iteration> recorded,
@@ -217,17 +241,17 @@ public final class LsmBaseline {
     private static void writeCsv(Path csv, List<Iteration> recorded) {
         StringBuilder out = new StringBuilder();
         out.append("workload,iteration,ops,total_ms,us_per_op,median_op_ms,p95_op_ms,")
-                .append("runs_probed_mean,disk_reads_mean,bytes_on_disk\n");
+                .append("runs_probed_mean,disk_reads_mean,bytes_written\n");
         int iteration = 1;
         for (Iteration i : recorded) {
             row(out, "ingest100k", iteration, RECORDS, i.ingestMs, i.ingestMs * 1000.0 / RECORDS,
-                    Double.NaN, Double.NaN, Double.NaN, Double.NaN, i.bytesOnDisk);
+                    Double.NaN, Double.NaN, Double.NaN, Double.NaN, i.bytesWritten);
             row(out, "range10", iteration, RANGE_OPS, i.range.totalMs(), i.range.usPerOp(),
-                    i.range.medianMs(), i.range.p95Ms(), Double.NaN, Double.NaN, i.bytesOnDisk);
+                    i.range.medianMs(), i.range.p95Ms(), Double.NaN, Double.NaN, i.bytesWritten);
             row(out, "get_hit", iteration, GET_OPS, i.hit.totalMs(), i.hit.usPerOp(),
-                    i.hit.medianMs(), i.hit.p95Ms(), i.hitRunsProbed, i.hitDiskReads, i.bytesOnDisk);
+                    i.hit.medianMs(), i.hit.p95Ms(), i.hitRunsProbed, i.hitDiskReads, i.bytesWritten);
             row(out, "get_miss", iteration, GET_OPS, i.miss.totalMs(), i.miss.usPerOp(),
-                    i.miss.medianMs(), i.miss.p95Ms(), i.missRunsProbed, i.missDiskReads, i.bytesOnDisk);
+                    i.miss.medianMs(), i.miss.p95Ms(), i.missRunsProbed, i.missDiskReads, i.bytesWritten);
             iteration++;
         }
         try {
@@ -243,7 +267,7 @@ public final class LsmBaseline {
 
     private static void row(StringBuilder out, String workload, int iteration, int ops,
                             double totalMs, double usPerOp, double medianOpMs, double p95OpMs,
-                            double runsProbedMean, double diskReadsMean, long bytesOnDisk) {
+                            double runsProbedMean, double diskReadsMean, long bytesWritten) {
         out.append(workload).append(',')
                 .append(iteration).append(',')
                 .append(ops).append(',')
@@ -253,7 +277,7 @@ public final class LsmBaseline {
                 .append(format(p95OpMs)).append(',')
                 .append(format(runsProbedMean)).append(',')
                 .append(format(diskReadsMean)).append(',')
-                .append(bytesOnDisk).append('\n');
+                .append(bytesWritten).append('\n');
     }
 
     private static String format(double value) {
@@ -263,14 +287,14 @@ public final class LsmBaseline {
     private record Iteration(int index, double ingestMs, OpStats range, OpStats hit, OpStats miss,
                              double hitRunsProbed, double hitDiskReads,
                              double missRunsProbed, double missDiskReads,
-                             int runCount, long bytesOnDisk) {
+                             int runCount, long bytesWritten, double writeAmp) {
         @Override
         public String toString() {
             return String.format(Locale.US,
                     "run %d%s: ingest %.3f ms | range10 median %.3f ms | get_hit median %.3f ms | "
-                            + "get_miss median %.3f ms | runs %d bytes %d",
+                            + "get_miss median %.3f ms | runs %d bytes_written %d write_amp %.3f",
                     index, index <= WARMUP_ITERATIONS ? " (warmup)" : "", ingestMs,
-                    range.medianMs(), hit.medianMs(), miss.medianMs(), runCount, bytesOnDisk);
+                    range.medianMs(), hit.medianMs(), miss.medianMs(), runCount, bytesWritten, writeAmp);
         }
     }
 

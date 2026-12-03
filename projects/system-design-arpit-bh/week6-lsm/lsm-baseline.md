@@ -80,3 +80,19 @@ Three full runs were executed. Their medians were:
 ## Week 3 target
 
 Beat these medians without breaking the correctness tests. The largest headroom is in `range10` (full scan of every run) and `ingest100k` (one write syscall per record plus 100 fsyncs).
+
+## Week 3 result (Step A)
+
+`bash projects/system-design-arpit-bh/week6-lsm/regenerate.sh` from the repo root: `BUILD SUCCESSFUL`; no correctness assertion failed; `runs=2`; `memtableSize==0`; `missRuns < GET_OPS * runCount`. Median of `n=5` recorded iterations after 3 warmups; `seed=42`. `get_miss` prints `0.000` at 3 decimals, not proof of exactly zero.
+
+| workload | Week 2 before | Week 3 after | meaning |
+|---|---:|---:|---|
+| `ingest100k` | 893.167 ms | 1705.786 ms | **worse**; range 1690.625-1721.606 ms |
+| `range10` | 45.140 ms/op | 0.110 ms/op | **much better**; range 0.109-0.115 ms/op |
+| `get` hit | 0.197 ms/op | 0.115 ms/op | **better**; range 0.114-0.128 ms/op |
+| `get` miss | 0.450 ms/op | prints `0.000` ms/op | **better**; rounded output, not exact zero |
+| run count | `runCount=100` | `runs=2` | **fewer runs**; one L1 + one L2; bottom level 2 |
+
+Derived details: `get_hit runs_probed_mean=1.0 disk_reads_mean=233.7`; `get_miss runs_probed_mean=0.0 disk_reads_mean=0.9`. `bytes_written=9810872`; `write_amp=10.901`. Read-path wins + fewer runs; ingest regression. Directional, not a controlled same-machine A/B proof without profiling.
+
+WA = bytesWrittenToRunFiles / (100_000 * 9). Run-file bytes only (records + footer). Exclude MANIFEST. Do not compute WA from live file size after compaction.
