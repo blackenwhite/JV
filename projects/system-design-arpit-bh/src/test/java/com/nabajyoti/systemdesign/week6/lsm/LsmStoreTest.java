@@ -525,9 +525,10 @@ class LsmStoreTest {
 
             try (SsTable levelTwo = openListedRun(manifest, 2);
                  SsTable levelThree = openListedRun(manifest, 3)) {
-                assertInstanceOf(Entry.Tombstone.class, levelTwo.get(0).orElseThrow(),
-                        "merging above the bottom level must keep the tombstone");
-                assertEquals(new Entry.Value(0), levelThree.get(0).orElseThrow(),
+                Entry inLevelTwo = levelTwo.get(0).orElse(null);
+                assertInstanceOf(Entry.Tombstone.class, inLevelTwo,
+                        "merging above the bottom level must keep the tombstone, level two held " + inLevelTwo);
+                assertEquals(new Entry.Value(0), levelThree.get(0).orElse(null),
                         "level three still holds the value the tombstone has to hide");
             }
 
