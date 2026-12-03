@@ -127,18 +127,35 @@ public final class Manifest {
     }
 
     public static void write(Path directory, Manifest manifest) throws IOException {
-        Path tmp = directory.resolve(FILE_NAME + ".tmp");
-        Path file = directory.resolve(FILE_NAME);
+        writeTmp(directory, manifest);
+        fsyncTmp(directory);
+        renameTmp(directory);
+    }
+
+    public static void fsyncTmp(Path directory) throws IOException {
+        try (FileChannel channel = FileChannel.open(
+                directory.resolve(FILE_NAME + ".tmp"),
+                StandardOpenOption.WRITE)) {
+            channel.force(true);
+        }
+    }
+
+    public static void renameTmp(Path directory) throws IOException {
+        Files.move(
+                directory.resolve(FILE_NAME + ".tmp"),
+                directory.resolve(FILE_NAME),
+                StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    public static void writeTmp(Path directory, Manifest manifest) throws IOException {
         byte[] bytes = manifest.format().getBytes(StandardCharsets.UTF_8);
         try (FileChannel channel = FileChannel.open(
-                tmp,
+                directory.resolve(FILE_NAME + ".tmp"),
                 StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE)) {
             channel.write(ByteBuffer.wrap(bytes));
-            channel.force(true);
         }
-        Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE);
     }
 
     public static Optional<Manifest> read(Path directory) throws IOException {
