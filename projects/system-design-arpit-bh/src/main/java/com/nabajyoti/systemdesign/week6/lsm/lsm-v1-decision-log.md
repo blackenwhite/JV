@@ -130,3 +130,27 @@ The cost is that `open` must read every record, because a filter needs every key
 **I. Reserving the run id before writing was already done.** Phase 5 already used `long id = nextRunId++` ahead of the `.tmp` write, so Phase 6's "reserve the next run id before writing" needed no change. The flush version of the same bug was fixed earlier and is covered by `flushAfterCrashDoesNotReuseTheCrashedFlushId`.
 
 **J. `InjectedCompactionCrash` is a new class.** It mirrors `InjectedFlushCrash`: a `RuntimeException` whose message names the point. It exists so a compaction crash test can assert on the exception type the way the flush tests do, and so the two injection paths stay separate and readable.
+
+## Phase 8 mutation gauntlet: plants, catchers, results
+
+Each row is one throwaway edit, the test that had to catch it, and the failure that test produced. Every edit was reverted. See `.audit/lsm-week3.tsv` for the log rows.
+
+| Plant | Catching test | Result | What it proves |
+| --- | --- | --- | --- |
+| `Compaction.merge` writes older over newer | `CompactionTest.mergeKeepsTheNewerValueForADuplicateKey` | Red: `expected Value[value=20] but was Value[value=10]` | A key written twice keeps the newer value, including when compaction merges the two copies. |
+| `compactInto` always drops tombstones | `LsmStoreTest.aTombstoneMergingAboveTheBottomLevelKeepsHidingTheOlderValue` | Red: "level two held null" | A delete does not come undone when the tombstone moves down one level without reaching the bottom. |
+| Bloom built from value keys only | `SsTableTest.mightContainIsTrueForEveryStoredKeyIncludingTombstones` and `LsmStoreTest.aTombstoneRunIsProbedAndNotSkippedByTheFilter` | Red on both: "the filter hid stored key 100", then "the tombstone in level one hides the value in level two" | The filter never hides a key the run holds, so a skipped run cannot bring a deleted value back. |
+| Old run files deleted before the manifest rename | `compactionCrashAfterManifestTmpReopensAsTheOldState`, `compactionCrashAfterManifestFsyncReopensAsTheOldState` | Red: `NoSuchFileException` for a run file, thrown inside `LsmStore.open` | A crash during a merge leaves the store openable. The manifest never points at a deleted file. |
+| MANIFEST written in place, no `.tmp` then rename | The same two crash tests, after they were strengthened | Green on the first run, red after the fix: "pre-compaction state keeps the merged run at level one" | Reopen gives the pre-merge state or the post-merge state, never a blend, and a crash cannot leave a half-written manifest as the truth. |
+| Fence binary search picks the page after the key | `FenceIndexTest.pageForReturnsThePageWhoseFirstKeyIsNotAfterTheKey` and five `SsTableTest` boundary tests | Red: `expected <0> but was <1>`, then boundary keys read as `Optional.empty` | A key at the start of a page is still found, including a tombstone that sits on a page boundary. |
+
+The MANIFEST plant is the one that changed the tests, not just confirmed them. On the first run it stayed green, because `assertCompactionCrashKeepsTheOldState` checked run count and answers, and at that crash point the old and new states agree on both: one run, 11,000 records, same `get` and `range` results. Three checks were added to the reopen assertion. Which level the manifest lists the run under, how many records that run holds, and how many run files are left on disk. With those in place the plant fails for the intended reason. This is a test gap found by planting, not a code defect.
+
+## What this buys you
+
+- Answers stay correct through compaction. A value is never replaced by an older copy of itself.
+- A delete stays deleted through any amount of merging. Deleted data does not return after a merge.
+- A crash in the middle of compaction loses nothing and corrupts nothing. Reopen gives the store as it was before or after that merge.
+- Page boundaries lose no keys. A point lookup near a page edge does not report "not found" for data that is present.
+
+All six plants are reverted, and the full `week6.lsm.*` suite is green at 112 tests with 0 failures.
