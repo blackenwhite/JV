@@ -345,4 +345,55 @@ class SsTableTest {
             assertTrue(table.entriesInRange(10, 10).isEmpty());
         }
     }
+
+    // I4: the filter must never say "no" to a key the run holds, tombstones included.
+    @Test
+    void mightContainIsTrueForEveryStoredKeyIncludingTombstones() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        for (int i = 0; i < RecordFormat.PAGE_RECORDS * 2; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        records.put(100, new Entry.Tombstone());
+        SsTable.write(path, records);
+
+        try (SsTable table = SsTable.open(path)) {
+            for (int key : records.keySet()) {
+                assertTrue(table.mightContain(key), "the filter hid stored key " + key);
+            }
+        }
+    }
+
+    // A filter that answers "maybe" to everything saves nothing, so it must reject nearly every absent key.
+    @Test
+    void mightContainRejectsAlmostEveryAbsentKey() throws Exception {
+        Path path = directory.resolve("run.sst");
+        TreeMap<Integer, Entry> records = new TreeMap<>();
+        for (int i = 0; i < 1000; i++) {
+            records.put(i, new Entry.Value(i));
+        }
+        SsTable.write(path, records);
+
+        int accepted = 0;
+        try (SsTable table = SsTable.open(path)) {
+            for (int key = 1_000_000; key < 1_001_000; key++) {
+                if (table.mightContain(key)) {
+                    accepted++;
+                }
+            }
+        }
+        assertTrue(accepted <= 20, "the filter accepted " + accepted + " of 1000 absent keys");
+    }
+
+    // An empty run holds no keys, so its filter rejects everything.
+    @Test
+    void mightContainIsFalseForEveryKeyOfAnEmptyRun() throws Exception {
+        Path path = directory.resolve("run.sst");
+        SsTable.write(path, new TreeMap<>());
+
+        try (SsTable table = SsTable.open(path)) {
+            assertFalse(table.mightContain(0));
+            assertFalse(table.mightContain(Integer.MAX_VALUE));
+        }
+    }
 }

@@ -458,6 +458,42 @@ class LsmStoreTest {
         }
     }
 
+    // A tombstone merged into level two while level three is the bottom must stay,
+    // otherwise the older value in level three comes back.
+    @Test
+    void aTombstoneMergingAboveTheBottomLevelKeepsHidingTheOlderValue() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int key = 0; key < 110_000; key++) {
+                store.put(key, key * 10);
+            }
+            Manifest afterIngest = Manifest.read(directory).orElseThrow();
+            assertEquals(3, afterIngest.bottomLevel(),
+                    "110,000 records must reach level three: " + afterIngest.format());
+
+            store.delete(0);
+            for (int key = 110_000; key < 121_000; key++) {
+                store.put(key, key * 10);
+            }
+
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            assertEquals(3, manifest.bottomLevel(), "level three is still the bottom");
+            assertTrue(manifest.runIdAt(2).isPresent(),
+                    "the tombstone must have landed in level two: " + manifest.format());
+
+            try (SsTable levelTwo = openListedRun(manifest, 2);
+                 SsTable levelThree = openListedRun(manifest, 3)) {
+                assertInstanceOf(Entry.Tombstone.class, levelTwo.get(0).orElseThrow(),
+                        "merging above the bottom level must keep the tombstone");
+                assertEquals(new Entry.Value(0), levelThree.get(0).orElseThrow(),
+                        "level three still holds the value the tombstone has to hide");
+            }
+
+            assertTrue(store.get(0).isEmpty(), "the tombstone in level two hides level three");
+            assertFalse(store.range(0, 1).containsKey(0));
+            assertEquals(Optional.of(1_100_000), store.get(110_000));
+        }
+    }
+
     private SsTable openListedRun(Manifest manifest, int level) throws Exception {
         long runId = manifest.runIdAt(level).orElseThrow();
         return SsTable.open(directory.resolve("run-" + runId + ".sst"));

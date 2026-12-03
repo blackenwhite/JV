@@ -11,17 +11,21 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
 
+import com.nabajyoti.systemdesign.week6.bloom.BloomFilter;
+
 public final class SsTable implements Closeable {
 
     private final FileChannel channel;
     private final int recordCount;
-    private int lastDiskReads;
     private final FenceIndex fences;
+    private final BloomFilter bloom;
+    private int lastDiskReads;
 
-    private SsTable(FileChannel channel, int recordCount, FenceIndex fences) {
+    private SsTable(FileChannel channel, int recordCount, FenceIndex fences, BloomFilter bloom) {
         this.channel = channel;
         this.recordCount = recordCount;
         this.fences = fences;
+        this.bloom = bloom;
     }
 
     public FenceIndex fenceIndex() {
@@ -60,6 +64,11 @@ public final class SsTable implements Closeable {
         }
     }
 
+    // bloom filter check
+    public boolean mightContain(int key) {
+        return bloom.mightContain(key);
+    }
+
     public static SsTable open(Path path) throws IOException {
         FileChannel channel = FileChannel.open(path, StandardOpenOption.READ);
         try {
@@ -78,18 +87,24 @@ public final class SsTable implements Closeable {
                 throw new IllegalArgumentException("footer count does not match file size");
             }
 
-            // fence rebuild
             int pageCount = (recordCount + RecordFormat.PAGE_RECORDS - 1) / RecordFormat.PAGE_RECORDS;
             int[] firstKeys = new int[pageCount];
-            for (int page = 0; page < pageCount; page++) {
-                int index = page * RecordFormat.PAGE_RECORDS;
-                ByteBuffer buffer = ByteBuffer.allocate(RecordFormat.RECORD_BYTES);
-                long position = (long) index * RecordFormat.RECORD_BYTES;
-                readFully(channel, buffer, position);
-                firstKeys[page] = RecordCodec.decode(buffer.array()).key();
+            BloomFilter.Builder bloom = BloomFilter.builder(Math.max(recordCount, 1));
+            if (recordCount > 0) {
+                ByteBuffer records = ByteBuffer.allocate(recordCount * RecordFormat.RECORD_BYTES);
+                readFully(channel, records, 0L);
+                byte[] raw = new byte[RecordFormat.RECORD_BYTES];
+                for (int index = 0; index < recordCount; index++) {
+                    records.get(index * RecordFormat.RECORD_BYTES, raw, 0, RecordFormat.RECORD_BYTES);
+                    SstRecord record = RecordCodec.decode(raw);
+                    bloom.add(record.key());
+                    if (index % RecordFormat.PAGE_RECORDS == 0) {
+                        firstKeys[index / RecordFormat.PAGE_RECORDS] = record.key();
+                    }
+                }
             }
 
-            return new SsTable(channel, recordCount, new FenceIndex(firstKeys));
+            return new SsTable(channel, recordCount, new FenceIndex(firstKeys), bloom.build());
         } catch (Exception e) {
             channel.close();
             throw e;
@@ -171,9 +186,11 @@ public final class SsTable implements Closeable {
     }
 
     private static void readFully(FileChannel channel, ByteBuffer buffer, long position) throws IOException {
-        int read = channel.read(buffer, position);
-        if (read != buffer.capacity()) {
-            throw new IOException("short read");
+        while (buffer.hasRemaining()) {
+            int read = channel.read(buffer, position + buffer.position());
+            if (read < 0) {
+                throw new IOException("short read");
+            }
         }
     }
 }

@@ -104,3 +104,29 @@ Week 2 shipped a correct but intentionally slow LSM: correctness proven by the m
 - Background or concurrent compaction: compaction runs inline, inside the `put` that triggers it
 - WAL (Week 4), the full CS265 `s` stats format, `r` with lo > hi
 - Changes to the property test (`LsmStorePropertyTest`)
+
+## Week 3 divergences (Phases 6-9)
+
+Where the shipped code differs from the Week 3 playbook wording, and why. Each entry is a deliberate decision, not an unexplained drift.
+
+**A. The Bloom filter is built in `SsTable.open` only.** R6 says "at merge time and again on open". Building in `open` covers both, because every run that is written is opened immediately afterwards: `flush` writes the run and calls `SsTable.open` on it, and `compactInto` writes the merged run and calls `SsTable.open` on it. No run reaches `get` without passing through `open` first. A second build during the write would produce a filter that is then thrown away, so the one build is also the cheaper choice. `SsTable.write` still returns `void` and the on-disk format is unchanged.
+
+The cost is that `open` must read every record, because a filter needs every key including tombstones. `open` therefore changed from about one small read per page (for fences) to one bulk read of the records region that fills the fences and the filter in a single pass. That cost is paid at startup per listed run, and again on every flush and every compaction, since each one opens the file it just wrote. This is the honest reason `ingest100k` may not improve: compaction now reads back what it just wrote, where RocksDB appends the filter block during the write it was already doing.
+
+**B. Compaction crash injection is a store field, not a method parameter.** The playbook said `compact(..., CompactionCrashPoint)`. There is no such call site: compaction runs inside `put`, through `flush` → `cascadeFrom` → `compactInto`, so a test has nowhere to pass the point. `LsmStore` holds `private CompactionCrashPoint compactionCrash = NEVER`, a package-private `injectCompactionCrash(point)` sets it, and `compactInto` calls `crashIf(point)` at each moment. `flush(FlushCrashPoint)` keeps its parameter because the test calls `flush` directly.
+
+**C. `Manifest` exposes three plain steps instead of taking a crash point.** The playbook said to split the manifest write so "after manifest temp" and "after manifest fsync" can crash separately. The split lives in `Manifest` as `writeTmp`, `fsyncTmp`, and `renameTmp`, and the throws stay in `LsmStore`, so `Manifest` remains a format-only class and every crash point has one reason to exist. `compactInto` sequences the three calls with `crashIf` between them. `Manifest.write` remains as the one-call version, so `flush` and its crash points are unchanged.
+
+**D. `AFTER_PARTIAL_DELETE_OLD` fires between the two old-file deletes, not after both.** A merge supersedes at most two files, the level's run and the target level's run. Crashing after both is the completed state, not a partial one. Placing the point between them is what makes the "subset deleted" case real: exactly one old file is gone and one remains when the process dies. Either delete order is correct once the manifest rename has happened; the invariant only constrains what comes before the rename.
+
+**E. `readFully` loops until the buffer is full.** A bulk read of a large region can return short even when the file is intact, so one `channel.read` is no longer sufficient. The loop also serves the offset footer read, using `position + buffer.position()`.
+
+**F. `lastGetRunsProbed` counts runs opened for disk.** A run skipped by the filter is not counted, so the counter keeps meaning "runs this `get` actually looked at" rather than "runs this `get` considered". The playbook asked for this choice to be made.
+
+**G. Write amplification is defined as run-file bytes.** Bytes written to any `run-*.sst` file, records plus footer. MANIFEST bytes and directory metadata are excluded. `WA = bytesWrittenToRunFiles / (100_000 * 9)`. The same sentence goes into `LsmBaseline` and `week6-lsm/lsm-baseline.md`, so the code and the prose cannot disagree.
+
+**H. The non-bottom I5 gap was closed by a test, not a code change.** `dropTombstones = target >= manifest.bottomLevel()` was already correct, but no test reached it, because every earlier case had level 2 as the bottom and so always took the drop path. The 110,000-put test reaches level 3, so a later merge into level 2 keeps its tombstone for the first time. The test arrives green; its redness is supplied by planting `dropTombstones = true` (Phase 8). "Gap closed" here means coverage, not behaviour.
+
+**I. Reserving the run id before writing was already done.** Phase 5 already used `long id = nextRunId++` ahead of the `.tmp` write, so Phase 6's "reserve the next run id before writing" needed no change. The flush version of the same bug was fixed earlier and is covered by `flushAfterCrashDoesNotReuseTheCrashedFlushId`.
+
+**J. `InjectedCompactionCrash` is a new class.** It mirrors `InjectedFlushCrash`: a `RuntimeException` whose message names the point. It exists so a compaction crash test can assert on the exception type the way the flush tests do, and so the two injection paths stay separate and readable.
