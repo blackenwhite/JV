@@ -200,6 +200,11 @@ class LsmStoreRecoveryTest {
         }
     }
 
+    private SsTable openListedRun(Manifest manifest, int level) throws Exception {
+        long runId = manifest.runIdAt(level).orElseThrow();
+        return SsTable.open(directory.resolve("run-" + runId + ".sst"));
+    }
+
     private void assertCompactionCrashKeepsTheOldState(CompactionCrashPoint point) throws Exception {
         LsmStore store = LsmStore.open(directory);
         for (int key = 0; key < 10_998; key++) {
@@ -215,9 +220,21 @@ class LsmStoreRecoveryTest {
 
         try (LsmStore reopened = LsmStore.open(directory)) {
             assertEquals(1, reopened.runCount(), "the level one run must survive the crashed merge");
+
+            Manifest manifest = Manifest.read(directory).orElseThrow();
+            assertTrue(manifest.runIdAt(1).isPresent(),
+                    "pre-compaction state keeps the merged run at level one: " + manifest.format());
+            assertTrue(manifest.runIdAt(2).isEmpty(),
+                    "pre-compaction state must not list a level two run: " + manifest.format());
+            try (SsTable levelOne = openListedRun(manifest, 1)) {
+                assertEquals(11_000, levelOne.recordCount(), "the whole flush landed in the level one run");
+            }
+
             assertEquals(Optional.of(0), reopened.get(0));
             assertEquals(Optional.of(10_999), reopened.get(10_999));
             assertEquals(11_000, reopened.range(0, 11_000).size());
+            assertEquals(1, runFilesOnDisk(),
+                    "reopen deletes the compaction output the old manifest does not list");
         }
     }
 
