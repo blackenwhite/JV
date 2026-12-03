@@ -124,6 +124,57 @@ class LsmStoreRecoveryTest {
         }
     }
 
+    // A crash while compacting level one into level two must leave the level one run intact.
+    @Test
+    void compactionCrashAfterWriteTmpReopensAsTheOldState() throws Exception {
+        assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_WRITE_TMP);
+    }
+
+    // A crash after the new run file is fsynced still leaves the old manifest as the truth.
+    @Test
+    void compactionCrashAfterFsyncReopensAsTheOldState() throws Exception {
+        assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_FSYNC);
+    }
+
+    // A renamed run file that the manifest does not list yet is garbage, not data.
+    @Test
+    void compactionCrashAfterRenameReopensAsTheOldState() throws Exception {
+        assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_RENAME);
+    }
+
+    // A written MANIFEST.tmp is not read on open, so the old manifest still wins.
+    @Test
+    void compactionCrashAfterManifestTmpReopensAsTheOldState() throws Exception {
+        assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_WRITE_MANIFEST_TMP);
+    }
+
+    // An fsynced MANIFEST.tmp that was never renamed is still not the live manifest.
+    @Test
+    void compactionCrashAfterManifestFsyncReopensAsTheOldState() throws Exception {
+        assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_MANIFEST_FSYNC);
+    }
+
+    private void assertCompactionCrashKeepsTheOldState(CompactionCrashPoint point) throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        for (int key = 0; key < 10_998; key++) {
+            store.put(key, key);
+        }
+        store.injectCompactionCrash(point);
+
+        assertThrows(InjectedCompactionCrash.class, () -> {
+            for (int key = 10_998; key < 11_000; key++) {
+                store.put(key, key);
+            }
+        });
+
+        try (LsmStore reopened = LsmStore.open(directory)) {
+            assertEquals(1, reopened.runCount(), "the level one run must survive the crashed merge");
+            assertEquals(Optional.of(0), reopened.get(0));
+            assertEquals(Optional.of(10_999), reopened.get(10_999));
+            assertEquals(11_000, reopened.range(0, 11_000).size());
+        }
+    }
+
     private void assertReopenAfterCrash(FlushCrashPoint point, boolean flushCompleted) throws Exception {
         TreeMap<Integer, Integer> before = new TreeMap<>();
         before.put(1, 10);

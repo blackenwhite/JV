@@ -26,6 +26,7 @@ public final class LsmStore implements Closeable {
     private int lastGetDiskReads;
     private long lastFlushBytesWritten;
     private final NavigableMap<Integer, SsTable> runs = new TreeMap<>();
+    private CompactionCrashPoint compactionCrash = CompactionCrashPoint.NEVER;
 
     private LsmStore (Path directory) {
         this.directory = directory;
@@ -211,15 +212,23 @@ public final class LsmStore implements Closeable {
         Path tmp = directory.resolve("run-" + id + ".sst.tmp");
         Path sst = directory.resolve("run-" + id + ".sst");
         SsTable.write(tmp, merged);
+        crashIf(CompactionCrashPoint.AFTER_WRITE_TMP);
         try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
             channel.force(true);
         }
+
+        crashIf(CompactionCrashPoint.AFTER_FSYNC);
         Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
+        crashIf(CompactionCrashPoint.AFTER_RENAME);
 
         Long supersededNewer = manifest.runIdAt(level).orElse(null);
         Long supersededOlder = manifest.runIdAt(target).orElse(null);
         manifest = manifest.withRun(target, id).withoutLevel(level);
-        Manifest.write(directory, manifest);
+        Manifest.writeTmp(directory, manifest);
+        crashIf(CompactionCrashPoint.AFTER_WRITE_MANIFEST_TMP);
+        Manifest.fsyncTmp(directory);
+        crashIf(CompactionCrashPoint.AFTER_MANIFEST_FSYNC);
+        Manifest.renameTmp(directory);
 
         runs.remove(level);
         newer.close();
@@ -229,6 +238,17 @@ public final class LsmStore implements Closeable {
         }
         deleteRunFile(supersededNewer);
         deleteRunFile(supersededOlder);
+    }
+
+    // only used for testing crash scenarios, so package private
+    void injectCompactionCrash(CompactionCrashPoint point) {
+        this.compactionCrash = point;
+    }
+
+    private void crashIf(CompactionCrashPoint point) {
+        if (compactionCrash == point) {
+            throw new InjectedCompactionCrash(point);
+        }
     }
 
     private void deleteRunFile(Long runId) throws IOException {
