@@ -131,26 +131,28 @@ The cost is that `open` must read every record, because a filter needs every key
 
 **J. `InjectedCompactionCrash` is a new class.** It mirrors `InjectedFlushCrash`: a `RuntimeException` whose message names the point. It exists so a compaction crash test can assert on the exception type the way the flush tests do, and so the two injection paths stay separate and readable.
 
-## Phase 8 mutation gauntlet: plants, catchers, results
+## Phase 8 mutation gauntlet (plants, catchers, results)
 
-Each row is one throwaway edit, the test that had to catch it, and the failure that test produced. Every edit was reverted. See `.audit/lsm-week3.tsv` for the log rows.
+Six throwaway edits. Each row lists the edit, the test that had to fail, and the failure message. Every edit was reverted. `.audit/lsm-week3.tsv` has the step log.
 
 | Plant | Catching test | Result | What it proves |
 | --- | --- | --- | --- |
-| `Compaction.merge` writes older over newer | `CompactionTest.mergeKeepsTheNewerValueForADuplicateKey` | Red: `expected Value[value=20] but was Value[value=10]` | A key written twice keeps the newer value, including when compaction merges the two copies. |
-| `compactInto` always drops tombstones | `LsmStoreTest.aTombstoneMergingAboveTheBottomLevelKeepsHidingTheOlderValue` | Red: "level two held null" | A delete does not come undone when the tombstone moves down one level without reaching the bottom. |
-| Bloom built from value keys only | `SsTableTest.mightContainIsTrueForEveryStoredKeyIncludingTombstones` and `LsmStoreTest.aTombstoneRunIsProbedAndNotSkippedByTheFilter` | Red on both: "the filter hid stored key 100", then "the tombstone in level one hides the value in level two" | The filter never hides a key the run holds, so a skipped run cannot bring a deleted value back. |
-| Old run files deleted before the manifest rename | `compactionCrashAfterManifestTmpReopensAsTheOldState`, `compactionCrashAfterManifestFsyncReopensAsTheOldState` | Red: `NoSuchFileException` for a run file, thrown inside `LsmStore.open` | A crash during a merge leaves the store openable. The manifest never points at a deleted file. |
-| MANIFEST written in place, no `.tmp` then rename | The same two crash tests, after they were strengthened | Green on the first run, red after the fix: "pre-compaction state keeps the merged run at level one" | Reopen gives the pre-merge state or the post-merge state, never a blend, and a crash cannot leave a half-written manifest as the truth. |
-| Fence binary search picks the page after the key | `FenceIndexTest.pageForReturnsThePageWhoseFirstKeyIsNotAfterTheKey` and five `SsTableTest` boundary tests | Red: `expected <0> but was <1>`, then boundary keys read as `Optional.empty` | A key at the start of a page is still found, including a tombstone that sits on a page boundary. |
+| `Compaction.merge` writes older over newer | `CompactionTest.mergeKeepsTheNewerValueForADuplicateKey` | Red: `expected Value[value=20] but was Value[value=10]` | After compaction, a duplicate key still has the newer value. |
+| `compactInto` always drops tombstones | `LsmStoreTest.aTombstoneMergingAboveTheBottomLevelKeepsHidingTheOlderValue` | Red: level two held null | A tombstone that has not reached the bottom level still hides the old value. |
+| Bloom built from value keys only | `SsTableTest.mightContainIsTrueForEveryStoredKeyIncludingTombstones`, `LsmStoreTest.aTombstoneRunIsProbedAndNotSkippedByTheFilter` | Red on both: filter hid key 100; tombstone in level one no longer hides level two | `mightContain` must include tombstone keys, or `get` skips the run and resurrects a delete. |
+| Delete old run files before manifest rename | `compactionCrashAfterManifestTmpReopensAsTheOldState`, `compactionCrashAfterManifestFsyncReopensAsTheOldState` | Red: `NoSuchFileException` in `LsmStore.open` | After a merge crash, `open` still finds every run file the manifest names. |
+| Write MANIFEST in place (no `.tmp` then rename) | Same two crash tests after the reopen assertion was strengthened | Red: pre-compaction state still lists the merged run at level one | Reopen sees either the old manifest or the new one, never a torn file. |
+| Fence search returns the page after the key | `FenceIndexTest.pageForReturnsThePageWhoseFirstKeyIsNotAfterTheKey`, five `SsTableTest` boundary tests | Red: `expected <0> but was <1>`; boundary keys return `Optional.empty` | A key on a page boundary still reads from the page that stores it. |
 
-The MANIFEST plant is the one that changed the tests, not just confirmed them. On the first run it stayed green, because `assertCompactionCrashKeepsTheOldState` checked run count and answers, and at that crash point the old and new states agree on both: one run, 11,000 records, same `get` and `range` results. Three checks were added to the reopen assertion. Which level the manifest lists the run under, how many records that run holds, and how many run files are left on disk. With those in place the plant fails for the intended reason. This is a test gap found by planting, not a code defect.
+The MANIFEST plant exposed a weak test. The first gauntlet run stayed green because `assertCompactionCrashKeepsTheOldState` only checked run count and `get`/`range` answers. At that crash point, before and after compaction both look like one run with 11,000 records and the same answers. We added three checks on reopen: which level lists the run, how many records that run has, and how many `.sst` files sit on disk. With those checks, the plant turns red. Planting found a missing assertion, not a bug in the store.
 
 ## What this buys you
 
-- Answers stay correct through compaction. A value is never replaced by an older copy of itself.
-- A delete stays deleted through any amount of merging. Deleted data does not return after a merge.
-- A crash in the middle of compaction loses nothing and corrupts nothing. Reopen gives the store as it was before or after that merge.
-- Page boundaries lose no keys. A point lookup near a page edge does not report "not found" for data that is present.
+- A compacted key keeps the newer value. An older copy of the same key does not replace it.
+- A delete stays deleted until its tombstone reaches the bottom level. Merging into a higher level does not bring the old value back.
+- The Bloom filter holds tombstone keys. `get` still opens that run, so it cannot return a value that a delete already hid.
+- A crash before the manifest rename leaves the old run files on disk. `open` still finds them.
+- The live MANIFEST is the old file or the new file. A crash cannot leave a half-written MANIFEST as the file `open` reads.
+- A key at a page edge is still found. Fence lookup does not skip the page that holds it.
 
 All six plants are reverted, and the full `week6.lsm.*` suite is green at 112 tests with 0 failures.

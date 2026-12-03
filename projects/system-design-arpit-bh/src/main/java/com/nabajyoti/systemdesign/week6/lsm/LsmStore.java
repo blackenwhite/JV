@@ -25,6 +25,7 @@ public final class LsmStore implements Closeable {
     private int lastGetRunsProbed;
     private int lastGetDiskReads;
     private long lastFlushBytesWritten;
+    private long bytesWritten;
     private final NavigableMap<Integer, SsTable> runs = new TreeMap<>();
     private CompactionCrashPoint compactionCrash = CompactionCrashPoint.NEVER;
 
@@ -163,6 +164,7 @@ public final class LsmStore implements Closeable {
         Path sst = directory.resolve("run-" + id + ".sst");
         SsTable.write(tmp, records);
         lastFlushBytesWritten = Files.size(tmp);
+        bytesWritten += lastFlushBytesWritten;
         crashIf(crashAt, FlushCrashPoint.AFTER_WRITE_TMP);
         try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
             channel.force(true);
@@ -214,6 +216,7 @@ public final class LsmStore implements Closeable {
         Path tmp = directory.resolve("run-" + id + ".sst.tmp");
         Path sst = directory.resolve("run-" + id + ".sst");
         SsTable.write(tmp, merged);
+        bytesWritten += Files.size(tmp);
         crashIf(CompactionCrashPoint.AFTER_WRITE_TMP);
         try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
             channel.force(true);
@@ -323,6 +326,10 @@ public final class LsmStore implements Closeable {
 
     public long lastFlushBytesWritten() {
         return lastFlushBytesWritten;
+    }
+
+    public long bytesWritten() {
+        return bytesWritten;
     }
 
     public int memtableSize() {

@@ -314,6 +314,78 @@ class LsmStoreTest {
         }
     }
 
+    // One flush writes records plus footer, and that is the first bytesWritten total.
+    @Test
+    void bytesWrittenCountsTheFlushedRunFile() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.put(2, 20);
+            store.flush();
+
+            assertEquals(runFileBytes(2), store.bytesWritten());
+        }
+    }
+
+    // A second flush rewrites level one, so bytesWritten is the sum of both writes, not the live file.
+    @Test
+    void bytesWrittenAccumulatesRewrittenLevelOneFlushes() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            store.put(2, 20);
+            store.flush();
+
+            assertEquals(runFileBytes(1) + runFileBytes(2), store.bytesWritten());
+            assertEquals(runFileBytes(2), store.lastFlushBytesWritten());
+            assertEquals(runFileBytes(2), Files.size(directory.resolve("run-2.sst")));
+        }
+    }
+
+    // An empty flush must not zero or bump the counter.
+    @Test
+    void emptyFlushDoesNotChangeBytesWritten() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.flush();
+            long afterFlush = store.bytesWritten();
+
+            store.flush();
+
+            assertEquals(afterFlush, store.bytesWritten());
+            assertEquals(0L, store.lastFlushBytesWritten());
+        }
+    }
+
+    // Compaction rewrites the merged run, so bytesWritten is larger than the files left on disk.
+    @Test
+    void bytesWrittenIncludesCompactionAndExceedsLiveFileSize() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int key = 0; key < 11_000; key++) {
+                store.put(key, key);
+            }
+
+            long expected = 0;
+            for (int flush = 1; flush <= 11; flush++) {
+                expected += runFileBytes(flush * 1_000);
+            }
+            expected += runFileBytes(11_000);
+
+            long live = 0;
+            try (var files = Files.list(directory)) {
+                for (Path path : files.toList()) {
+                    if (path.getFileName().toString().matches("run-\\d+\\.sst")) {
+                        live += Files.size(path);
+                    }
+                }
+            }
+
+            assertEquals(expected, store.bytesWritten());
+            assertEquals(runFileBytes(11_000), live, "one live level-two run after the cascade");
+            assertTrue(store.bytesWritten() > live,
+                    "WA must count rewritten bytes, not the size left on disk");
+        }
+    }
+
     @Test
     void putTriggersFlushAtTheRecordLimit() throws Exception {
         try (LsmStore store = LsmStore.open(directory)) {
@@ -541,5 +613,9 @@ class LsmStoreTest {
     private SsTable openListedRun(Manifest manifest, int level) throws Exception {
         long runId = manifest.runIdAt(level).orElseThrow();
         return SsTable.open(directory.resolve("run-" + runId + ".sst"));
+    }
+
+    private static long runFileBytes(int records) {
+        return (long) records * RecordFormat.RECORD_BYTES + RecordFormat.FOOTER_BYTES;
     }
 }
