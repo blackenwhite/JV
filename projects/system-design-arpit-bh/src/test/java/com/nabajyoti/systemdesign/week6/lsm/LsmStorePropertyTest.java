@@ -1,5 +1,6 @@
 package com.nabajyoti.systemdesign.week6.lsm;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -8,8 +9,7 @@ import java.util.Optional;
 import java.util.Random;
 import java.util.TreeMap;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.*;
 
 class LsmStorePropertyTest {
 
@@ -102,6 +102,26 @@ class LsmStorePropertyTest {
         } finally {
             store.close();
         }
+    }
+
+    @Disabled("run manually - takes ~6s")
+    @Test
+    void randomOpsAcrossCompactionsMatchATreeMap(@TempDir Path dir) throws Exception {
+        Random random = new Random(7);
+        TreeMap<Integer, Integer> model = new TreeMap<>();
+        int space = 600_000;
+        LsmStore store = LsmStore.open(dir);
+        for (int i = 1; i <= 300_000; i++) {
+            int key = random.nextInt(space) - space / 2;
+            int roll = random.nextInt(100);
+            if (roll < 55) { int v = random.nextInt(); store.put(key, v); model.put(key, v); }
+            else if (roll < 90) { store.delete(key); model.remove(key); }
+            else { assertEquals(Optional.ofNullable(model.get(key)), store.get(key), "op " + i); }
+            if (i % 100_000 == 0) { store.close(); store = LsmStore.open(dir); }
+        }
+        assertEquals(model, store.range(Integer.MIN_VALUE, Integer.MAX_VALUE));
+        assertTrue(Manifest.read(dir).orElseThrow().bottomLevel() >= 3, "must reach level 3");
+        store.close();
     }
 
     private static void assertGet(
