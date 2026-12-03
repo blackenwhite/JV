@@ -216,7 +216,6 @@ public final class LsmStore implements Closeable {
         try (FileChannel channel = FileChannel.open(tmp, StandardOpenOption.WRITE)) {
             channel.force(true);
         }
-
         crashIf(CompactionCrashPoint.AFTER_FSYNC);
         Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
         crashIf(CompactionCrashPoint.AFTER_RENAME);
@@ -229,6 +228,7 @@ public final class LsmStore implements Closeable {
         Manifest.fsyncTmp(directory);
         crashIf(CompactionCrashPoint.AFTER_MANIFEST_FSYNC);
         Manifest.renameTmp(directory);
+        crashIf(CompactionCrashPoint.AFTER_MANIFEST_RENAME);
 
         runs.remove(level);
         newer.close();
@@ -237,6 +237,7 @@ public final class LsmStore implements Closeable {
             displaced.close();
         }
         deleteRunFile(supersededNewer);
+        crashIf(CompactionCrashPoint.AFTER_PARTIAL_DELETE_OLD);
         deleteRunFile(supersededOlder);
     }
 

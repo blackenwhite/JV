@@ -154,6 +154,52 @@ class LsmStoreRecoveryTest {
         assertCompactionCrashKeepsTheOldState(CompactionCrashPoint.AFTER_MANIFEST_FSYNC);
     }
 
+    // Once the new manifest is live, a crash before any delete must still reopen as the merged state.
+    @Test
+    void compactionCrashAfterManifestRenameReopensAsTheNewState() throws Exception {
+        assertCompactionCrashKeepsTheNewState(
+                CompactionCrashPoint.AFTER_MANIFEST_RENAME, 10_998, 10_999);
+    }
+
+    // One of the two superseded files deleted, the other still on disk: reopen finishes the job.
+    @Test
+    void compactionCrashAfterDeletingOneOldRunReopensAsTheNewState() throws Exception {
+        assertCompactionCrashKeepsTheNewState(
+                CompactionCrashPoint.AFTER_PARTIAL_DELETE_OLD, 21_998, 21_999);
+    }
+
+    private void assertCompactionCrashKeepsTheNewState(
+            CompactionCrashPoint point, int prePuts, int lastKey) throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        for (int key = 0; key < prePuts; key++) {
+            store.put(key, key);
+        }
+        store.injectCompactionCrash(point);
+
+        assertThrows(InjectedCompactionCrash.class, () -> {
+            store.put(prePuts, prePuts);
+            store.put(lastKey, lastKey);
+        });
+
+        try (LsmStore reopened = LsmStore.open(directory)) {
+            assertEquals(1, reopened.runCount(), "the merged run is the only run after the crash");
+            assertEquals(Optional.of(0), reopened.get(0));
+            assertEquals(Optional.of(lastKey), reopened.get(lastKey));
+            assertEquals(lastKey + 1, reopened.range(0, lastKey + 1).size());
+            assertEquals(1, runFilesOnDisk(),
+                    "reopen deletes the superseded run files the manifest no longer lists");
+        }
+    }
+
+    private int runFilesOnDisk() throws Exception {
+        try (var files = Files.list(directory)) {
+            return (int) files
+                    .map(path -> path.getFileName().toString())
+                    .filter(name -> name.matches("run-\\d+\\.sst"))
+                    .count();
+        }
+    }
+
     private void assertCompactionCrashKeepsTheOldState(CompactionCrashPoint point) throws Exception {
         LsmStore store = LsmStore.open(directory);
         for (int key = 0; key < 10_998; key++) {
