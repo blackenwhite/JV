@@ -251,6 +251,49 @@ class LsmStoreTest {
     }
 
     @Test
+    void aMissingKeyThatTheFilterRejectsProbesNoRun() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            for (int i = 0; i < 12_000; i++) {
+                store.put(i, i * 10);
+            }
+            assertEquals(2, store.runCount(), "two runs on disk, so a skipped run is visible");
+
+            int probed = 0;
+            int reads = 0;
+            for (int probe = 100_000; probe < 100_100; probe++) {
+                assertTrue(store.get(probe).isEmpty());
+                probed += store.lastGetRunsProbed();
+                reads += store.lastGetDiskReads();
+            }
+
+            assertTrue(probed <= 8,
+                    "200 filter checks at about 0.8% false positives should let a handful through, "
+                            + "but one absent key opened " + probed + " runs");
+            assertTrue(reads <= probed * RecordFormat.PAGE_RECORDS,
+                    "only a probed run may read disk, reads " + reads + " over " + probed + " probes");
+        }
+    }
+
+    @Test
+    void aTombstoneRunIsProbedAndNotSkippedByTheFilter() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(0, 100);
+            for (int i = 1; i <= 11_000; i++) {
+                store.put(i, i);
+            }
+            assertEquals(Optional.of(100), store.get(0), "key 0 must sit in the level two run");
+
+            store.delete(0);
+            store.flush();
+
+            assertTrue(store.get(0).isEmpty(), "the tombstone in level one hides the value in level two");
+            assertEquals(1, store.lastGetRunsProbed(),
+                    "the run holding the tombstone must be probed, not skipped by the filter");
+            assertEquals(Optional.of(11_000), store.get(11_000));
+        }
+    }
+
+    @Test
     void flushReportsRecordBytesPlusFooter() throws Exception {
         try (LsmStore store = LsmStore.open(directory)) {
             store.put(1, 10);

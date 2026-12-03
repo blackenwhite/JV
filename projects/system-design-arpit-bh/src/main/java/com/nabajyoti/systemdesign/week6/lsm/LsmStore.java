@@ -67,6 +67,9 @@ public final class LsmStore implements Closeable {
         }
 
         for (SsTable run : runs.values()) {
+            if (!run.mightContain(key)) {
+                continue;
+            }
             lastGetRunsProbed++;
             Optional<Entry> inRun = run.get(key);
             lastGetDiskReads += run.lastDiskReads();
@@ -75,7 +78,6 @@ public final class LsmStore implements Closeable {
             }
         }
         return Optional.empty();
-
     }
 
     @Override
