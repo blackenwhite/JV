@@ -370,6 +370,92 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    @Test
+    void hundredOverlappingWritesShareOneForceAndApplyInLogOrder() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService writers = Executors.newFixedThreadPool(100, runnable -> {
+            Thread thread = new Thread(runnable, "lsm-hundred-writer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        boolean forceHeld = false;
+        boolean forceReleased = false;
+        try {
+            store.holdNextWalForce();
+            forceHeld = true;
+
+            List<Callable<Void>> firstBatch = new ArrayList<>();
+            for (int key = 1; key <= 97; key++) {
+                int value = key;
+                firstBatch.add(() -> { store.put(value, value); return null; });
+            }
+            firstBatch.add(() -> { store.put(99, 1); return null; });
+
+            List<Future<Void>> calls = new ArrayList<>();
+            for (Callable<Void> write : firstBatch) {
+                calls.add(writers.submit(write));
+            }
+
+            awaitCondition(() -> store.callsWaitingForWalForce() == 98
+                            && store.walForcesStarted() == 1,
+                    "98 overlapping writes must share one held WAL force");
+
+            calls.add(writers.submit(() -> { store.put(99, 2); return null; }));
+            calls.add(writers.submit(() -> { store.delete(50); return null; }));
+
+            awaitCondition(() -> store.callsWaitingForWalForce() == 100
+                            && store.walForcesStarted() == 1,
+                    "the later put(99, 2) and delete(50) must join the same held force");
+
+            store.releaseWalForce();
+            forceReleased = true;
+            for (Future<Void> call : calls) {
+                call.get(10, TimeUnit.SECONDS);
+            }
+
+            assertHundredWriteState(store);
+
+            // Leave the first store open: close flushes the memtable into a run-*.sst.
+            LsmStore reopened = LsmStore.open(directory);
+            assertHundredWriteState(reopened);
+
+            // Neither store is closed before this check.
+            try (DirectoryStream<Path> runFiles = Files.newDirectoryStream(directory, "run-*.sst")) {
+                assertFalse(runFiles.iterator().hasNext(),
+                        "the directory must contain no run-*.sst when neither store was closed");
+            }
+        } finally {
+            if (forceHeld && !forceReleased) {
+                store.releaseWalForce();
+            }
+            writers.shutdownNow();
+        }
+    }
+
+    private static void assertHundredWriteState(LsmStore store) throws Exception {
+        assertEquals(Optional.of(2), store.get(99),
+                "the later append put(99, 2) wins over put(99, 1)");
+        assertTrue(store.get(50).isEmpty(),
+                "the delete appended after put(50, 50) wins");
+        for (int key = 1; key <= 97; key++) {
+            if (key == 50) {
+                continue;
+            }
+            assertEquals(Optional.of(key), store.get(key),
+                    "key " + key + " keeps its single put");
+        }
+        NavigableMap<Integer, Integer> expected = new TreeMap<>();
+        for (int key = 1; key <= 97; key++) {
+            if (key == 50) {
+                continue;
+            }
+            expected.put(key, key);
+        }
+        expected.put(99, 2);
+        assertEquals(expected, store.range(1, 100),
+                "range(1, 100) agrees with the gets");
+    }
+
     private static void assertGroupVisible(LsmStore store) throws Exception {
         assertEquals(Optional.of(11), store.get(1), "put(1, 11) is visible after the group");
         assertTrue(store.get(2).isEmpty(), "delete(2) is visible after the group");
