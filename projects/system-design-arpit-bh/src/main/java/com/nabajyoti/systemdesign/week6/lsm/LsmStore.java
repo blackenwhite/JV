@@ -16,6 +16,7 @@ public final class LsmStore implements Closeable {
 
     private final Path directory;
     private final Memtable memtable = new Memtable();
+    private CommitLog log;
     private long nextRunId = 1;
     private Manifest manifest = Manifest.empty();
     static final int MEMTABLE_RECORD_LIMIT = 1000;
@@ -36,18 +37,27 @@ public final class LsmStore implements Closeable {
     public static LsmStore open(Path directory) throws IOException {
         Files.createDirectories(directory);
         LsmStore store = new LsmStore(directory);
-        store.recover();
-        return store;
+        try {
+            store.recover();
+            store.log = CommitLog.open(directory);
+            store.log.replayInto(store.memtable);
+            return store;
+        } catch (IOException | RuntimeException error) {
+            store.closeQuietly();
+            throw error;
+        }
     }
 
     public void put(int key, int value) throws IOException {
         ensureOpen();
+        log.appendAndForce(key, new Entry.Value(value));
         memtable.put(key, value);
         flushIfFull();
     }
 
     public void delete(int key) throws IOException {
         ensureOpen();
+        log.appendAndForce(key, new Entry.Tombstone());
         memtable.delete(key);
         flushIfFull();
     }
@@ -105,6 +115,13 @@ public final class LsmStore implements Closeable {
                 throw failure;
             }
         } finally {
+            if (log != null) {
+                try {
+                    log.close();
+                } catch (IOException ignored) {
+                }
+                log = null;
+            }
             closed = true;
         }
     }
@@ -150,6 +167,7 @@ public final class LsmStore implements Closeable {
         if (memtable.isEmpty()) {
             return;
         }
+        log.dropForcedRecords();
         Long supersededRunId = manifest.runIdAt(FLUSH_LEVEL).orElse(null);
         NavigableMap<Integer, Entry> records = memtable.snapshot();
         if (supersededRunId != null) {
@@ -251,6 +269,10 @@ public final class LsmStore implements Closeable {
         this.compactionCrash = point;
     }
 
+    void injectWalCrash(WalCrashPoint point) {
+        log.injectCrash(point);
+    }
+
     private void crashIf(CompactionCrashPoint point) {
         if (compactionCrash == point) {
             throw new InjectedCompactionCrash(point);
@@ -343,6 +365,13 @@ public final class LsmStore implements Closeable {
     private void ensureOpen() {
         if (closed) {
             throw new IllegalStateException("closed");
+        }
+    }
+
+    private void closeQuietly() {
+        try {
+            close();
+        } catch (IOException ignored) {
         }
     }
 
