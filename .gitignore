@@ -18,3 +18,5 @@ target/
 *handoff.md
 *.zed
 *.audit
+*codebase-map
+**/dsapractice
