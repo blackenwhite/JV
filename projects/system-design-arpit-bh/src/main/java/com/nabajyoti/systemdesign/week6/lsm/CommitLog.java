@@ -16,6 +16,7 @@ final class CommitLog implements Closeable {
     private final Path forcedLengthFile;
     private final FileChannel channel;
     private long forcedLength;
+    private long appendedLength;
     private WalCrashPoint crashPoint = WalCrashPoint.NEVER;
 
     private CommitLog(Path directory, FileChannel channel) {
@@ -36,16 +37,23 @@ final class CommitLog implements Closeable {
         this.crashPoint = point;
     }
 
-    void appendAndForce(int key, Entry entry) throws IOException {
+    synchronized long append(int key, Entry entry) throws IOException {
         ByteBuffer buffer = ByteBuffer.wrap(RecordCodec.encode(key, entry));
-        channel.position(forcedLength);
+        channel.position(appendedLength);
         writeFully(buffer);
         if (crashPoint == WalCrashPoint.AFTER_APPEND_BEFORE_FORCE) {
             throw new InjectedWalCrash(crashPoint);
         }
+        appendedLength += RecordFormat.RECORD_BYTES;
+        return appendedLength;
+    }
+
+    synchronized void forceThrough(long length) throws IOException {
         channel.force(true);
-        forcedLength += RecordFormat.RECORD_BYTES;
-        writeForcedLength(forcedLength);
+        if (length > forcedLength) {
+            forcedLength = length;
+            writeForcedLength(forcedLength);
+        }
     }
 
     void replayInto(Memtable memtable) throws IOException {
@@ -70,14 +78,16 @@ final class CommitLog implements Closeable {
             writeForcedLength(readable);
         }
         forcedLength = readable;
+        appendedLength = readable;
         channel.position(readable);
     }
 
-    void dropForcedRecords() throws IOException {
+    synchronized void dropForcedRecords() throws IOException {
         channel.truncate(0);
         channel.force(true);
         channel.position(0);
         forcedLength = 0;
+        appendedLength = 0;
         writeForcedLength(0);
     }
 

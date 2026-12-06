@@ -29,6 +29,12 @@ public final class LsmStore implements Closeable {
     private long bytesWritten;
     private final NavigableMap<Integer, SsTable> runs = new TreeMap<>();
     private CompactionCrashPoint compactionCrash = CompactionCrashPoint.NEVER;
+    private static final long WAL_GROUP_WINDOW_NANOS = 2_000_000L;
+    private final Object writeLock = new Object();
+    private SyncGroup openGroup;
+    private boolean holdNextForce;
+    private int callsWaiting;
+    private int forcesStarted;
 
     private LsmStore (Path directory) {
         this.directory = directory;
@@ -49,17 +55,158 @@ public final class LsmStore implements Closeable {
     }
 
     public void put(int key, int value) throws IOException {
-        ensureOpen();
-        log.appendAndForce(key, new Entry.Value(value));
-        memtable.put(key, value);
+        acknowledge(key, new Entry.Value(value));
         flushIfFull();
     }
 
     public void delete(int key) throws IOException {
-        ensureOpen();
-        log.appendAndForce(key, new Entry.Tombstone());
-        memtable.delete(key);
+        acknowledge(key, new Entry.Tombstone());
         flushIfFull();
+    }
+
+    private void acknowledge(int key, Entry entry) throws IOException {
+        SyncGroup group;
+        boolean leader;
+        synchronized (writeLock) {
+            ensureOpen();
+            long end = log.append(key, entry);
+            leader = false;
+            if (openGroup == null) {
+                openGroup = new SyncGroup();
+                leader = true;
+                if (holdNextForce) {
+                    forcesStarted++;
+                    openGroup.forceCounted = true;
+                }
+            }
+            openGroup.records.add(new PendingWrite(key, entry));
+            openGroup.end = end;
+            group = openGroup;
+            callsWaiting++;
+        }
+        try {
+            if (leader) {
+                finishGroup(group);
+            }
+            awaitApplied(group);
+        } finally {
+            synchronized (writeLock) {
+                callsWaiting--;
+            }
+        }
+    }
+
+    private void finishGroup(SyncGroup group) {
+        synchronized (writeLock) {
+            try {
+                if (group.forceCounted) {
+                    while (holdNextForce) {
+                        writeLock.wait();
+                    }
+                } else {
+                    awaitGroupWindow(group);
+                    forcesStarted++;
+                }
+                group.closed = true;
+                if (openGroup == group) {
+                    openGroup = null;
+                }
+                long end = group.end;
+                List<PendingWrite> batch = List.copyOf(group.records);
+                log.forceThrough(end);
+                for (PendingWrite pending : batch) {
+                    apply(pending);
+                }
+                group.applied = true;
+                writeLock.notifyAll();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                markFailed(group, new IOException("interrupted", interrupted));
+            } catch (IOException | RuntimeException failure) {
+                markFailed(group, failure);
+            }
+        }
+    }
+
+    private void awaitGroupWindow(SyncGroup group) throws InterruptedException {
+        long deadline = group.openedAtNanos + WAL_GROUP_WINDOW_NANOS;
+        while (true) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return;
+            }
+            long millis = remaining / 1_000_000L;
+            int nanos = (int) (remaining % 1_000_000L);
+            if (millis == 0 && nanos == 0) {
+                return;
+            }
+            writeLock.wait(millis, nanos);
+        }
+    }
+
+    private void awaitApplied(SyncGroup group) throws IOException {
+        synchronized (writeLock) {
+            while (!group.applied && group.failure == null) {
+                try {
+                    writeLock.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", interrupted);
+                }
+            }
+            if (group.failure instanceof IOException io) {
+                throw io;
+            }
+            if (group.failure instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            if (group.failure != null) {
+                throw new IOException(group.failure);
+            }
+        }
+    }
+
+    private void markFailed(SyncGroup group, Exception failure) {
+        group.closed = true;
+        if (openGroup == group) {
+            openGroup = null;
+        }
+        group.failure = failure;
+        writeLock.notifyAll();
+    }
+
+    private void apply(PendingWrite pending) {
+        switch (pending.entry()) {
+            case Entry.Value value -> memtable.put(pending.key(), value.value());
+            case Entry.Tombstone ignored -> memtable.delete(pending.key());
+        }
+    }
+
+    // These four methods are only for tests.
+    void holdNextWalForce() {
+        synchronized (writeLock) {
+            holdNextForce = true;
+            forcesStarted = 0;
+        }
+    }
+
+    void releaseWalForce() {
+        synchronized (writeLock) {
+            holdNextForce = false;
+            writeLock.notifyAll();
+        }
+    }
+
+    int callsWaitingForWalForce() {
+        synchronized (writeLock) {
+            return callsWaiting;
+        }
+    }
+
+    int walForcesStarted() {
+        synchronized (writeLock) {
+            return forcesStarted;
+        }
     }
 
     private void flushIfFull() throws IOException {
@@ -373,6 +520,19 @@ public final class LsmStore implements Closeable {
             close();
         } catch (IOException ignored) {
         }
+    }
+
+    private static final class SyncGroup {
+        private final long openedAtNanos = System.nanoTime();
+        private final List<PendingWrite> records = new ArrayList<>();
+        private long end;
+        private boolean closed;
+        private boolean applied;
+        private boolean forceCounted;
+        private Exception failure;
+    }
+
+    private record PendingWrite(int key, Entry entry) {
     }
 
 }
