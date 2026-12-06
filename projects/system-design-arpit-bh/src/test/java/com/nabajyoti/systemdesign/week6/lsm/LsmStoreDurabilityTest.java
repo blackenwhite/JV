@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -429,6 +430,210 @@ class LsmStoreDurabilityTest {
                 store.releaseWalForce();
             }
             writers.shutdownNow();
+        }
+    }
+
+    @Test
+    void aReturnedWriteSurvivesWhileItsFlushIsNotYetInTheManifest() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        boolean flushHeld = false;
+        boolean flushReleased = false;
+        try {
+            store.holdNextFlush();
+            flushHeld = true;
+
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+
+            assertEquals(Optional.of(0), store.get(0),
+                    "get(0) sees the returned write while its flush is held");
+            assertEquals(Optional.of(LsmStore.MEMTABLE_RECORD_LIMIT - 1),
+                    store.get(LsmStore.MEMTABLE_RECORD_LIMIT - 1),
+                    "get(999) sees the returned write while its flush is held");
+
+            putBatch(store, LsmStore.MEMTABLE_RECORD_LIMIT, LsmStore.MEMTABLE_RECORD_LIMIT);
+
+            assertFalse(hasLevelOneRun(directory),
+                    "no level 1 run is listed while the flush is held");
+
+            LsmStore reopened = LsmStore.open(directory);
+            assertEquals(Optional.of(0), reopened.get(0));
+            assertEquals(Optional.of(999), reopened.get(999));
+            assertEquals(Optional.of(1000), reopened.get(1000));
+            // Leave both stores open: closing either would flush into a run.
+
+            store.releaseFlush();
+            flushReleased = true;
+            awaitLevelOneRun(directory, "a level 1 run is listed once the flush is released");
+
+            LsmStore third = LsmStore.open(directory);
+            assertEquals(Optional.of(0), third.get(0));
+            assertEquals(Optional.of(1000), third.get(1000),
+                    "the write applied on the fresh memtable stays in the log "
+                            + "after the frozen one is named");
+        } finally {
+            if (flushHeld && !flushReleased) {
+                store.releaseFlush();
+            }
+        }
+    }
+
+    @Test
+    void closeWaitsForTheBackgroundFlushThenFlushesTheActiveMemtable() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService closer = newPool("lsm-held-close");
+        boolean flushHeld = false;
+        boolean flushReleased = false;
+        try {
+            store.holdNextFlush();
+            flushHeld = true;
+
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+            putBatch(store, LsmStore.MEMTABLE_RECORD_LIMIT, LsmStore.MEMTABLE_RECORD_LIMIT + 2);
+
+            Future<Void> close = closer.submit(() -> {
+                store.close();
+                return null;
+            });
+            Thread.sleep(300);
+            assertFalse(close.isDone(), "close must wait for the held background flush");
+
+            store.releaseFlush();
+            flushReleased = true;
+            close.get(30, TimeUnit.SECONDS);
+
+            try (LsmStore reopened = LsmStore.open(directory)) {
+                for (int key = 0; key <= LsmStore.MEMTABLE_RECORD_LIMIT + 2; key++) {
+                    assertEquals(Optional.of(key), reopened.get(key),
+                            "key " + key + " survives close");
+                }
+            }
+        } finally {
+            if (flushHeld && !flushReleased) {
+                store.releaseFlush();
+            }
+            closer.shutdownNow();
+        }
+    }
+
+    @Test
+    void aFailedFlushKeepsTheReturnedWrite() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        boolean flushReleased = false;
+        try {
+            store.failNextFlush();
+
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+
+            awaitCondition(() -> store.failedFlushes() >= 1,
+                    "the first flush attempt must fail at least once");
+            assertFalse(hasLevelOneRun(directory),
+                    "a failed flush must not list a level 1 run");
+
+            LsmStore reopened = LsmStore.open(directory);
+            assertEquals(Optional.of(0), reopened.get(0));
+            assertEquals(Optional.of(999), reopened.get(999));
+            // Leave this store open: closing it would flush a run.
+
+            store.releaseFlush();
+            flushReleased = true;
+            awaitLevelOneRun(directory, "the retried flush lists a level 1 run after release");
+
+            LsmStore third = LsmStore.open(directory);
+            assertEquals(Optional.of(0), third.get(0));
+            assertEquals(Optional.of(999), third.get(999));
+        } finally {
+            if (!flushReleased) {
+                store.releaseFlush();
+            }
+        }
+    }
+
+    @Test
+    void aPutWaitsWhenTheFreshMemtableIsFullAndTheFrozenOneIsStillFlushing() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService waiting = newPool("lsm-waiting-writer");
+        boolean flushHeld = false;
+        boolean flushReleased = false;
+        try {
+            store.holdNextFlush();
+            flushHeld = true;
+
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+            putBatch(store, LsmStore.MEMTABLE_RECORD_LIMIT, LsmStore.MEMTABLE_RECORD_LIMIT * 2 - 1);
+
+            Future<Void> put = waiting.submit(() -> {
+                store.put(LsmStore.MEMTABLE_RECORD_LIMIT * 2, LsmStore.MEMTABLE_RECORD_LIMIT * 2);
+                return null;
+            });
+            Thread.sleep(300);
+            assertFalse(put.isDone(),
+                    "the put must wait while the fresh memtable is full "
+                            + "and the frozen one is still flushing");
+
+            store.releaseFlush();
+            flushReleased = true;
+            put.get(30, TimeUnit.SECONDS);
+
+            try (LsmStore reopened = LsmStore.open(directory)) {
+                assertEquals(Optional.of(0), reopened.get(0));
+                assertEquals(Optional.of(1999), reopened.get(1999));
+                assertEquals(Optional.of(2000), reopened.get(2000));
+            }
+        } finally {
+            if (flushHeld && !flushReleased) {
+                store.releaseFlush();
+            }
+            waiting.shutdownNow();
+        }
+    }
+
+    private static ExecutorService newPool(String name) {
+        return Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    private static void putBatch(LsmStore store, int firstKey, int lastKey) throws Exception {
+        ExecutorService batch = newPool("lsm-durability-batch");
+        try {
+            List<Future<Void>> calls = new ArrayList<>();
+            for (int key = firstKey; key <= lastKey; key++) {
+                int value = key;
+                calls.add(batch.submit(() -> {
+                    store.put(value, value);
+                    return null;
+                }));
+            }
+            for (Future<Void> call : calls) {
+                call.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            batch.shutdownNow();
+        }
+    }
+
+    private static boolean hasLevelOneRun(Path directory) {
+        try {
+            return Manifest.read(directory).orElseThrow().runIdAt(1).isPresent();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void awaitLevelOneRun(Path directory, String message) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (!hasLevelOneRun(directory)) {
+            if (System.nanoTime() >= deadline) {
+                throw new AssertionError(message);
+            }
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new AssertionError(message, e);
+            }
         }
     }
 

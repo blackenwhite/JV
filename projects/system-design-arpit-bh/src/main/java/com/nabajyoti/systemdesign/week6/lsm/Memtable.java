@@ -3,10 +3,11 @@ package com.nabajyoti.systemdesign.week6.lsm;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentSkipListMap;
 
 public final class Memtable {
 
-    private final TreeMap<Integer, Entry> entries = new TreeMap<>();
+    private final ConcurrentSkipListMap<Integer, Entry> entries = new ConcurrentSkipListMap<>();
 
     public void put(int key, int value) {
         entries.put(key, new Entry.Value(value));

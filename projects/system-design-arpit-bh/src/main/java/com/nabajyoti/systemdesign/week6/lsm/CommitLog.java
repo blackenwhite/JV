@@ -102,13 +102,36 @@ final class CommitLog implements Closeable {
         channel.position(readable);
     }
 
-    synchronized void dropForcedRecords() throws IOException {
+    synchronized long forcedEnd() {
+        return forcedLength;
+    }
+
+    synchronized void dropThrough(long prefixEnd) throws IOException {
+        if (prefixEnd <= 0) {
+            return;
+        }
+        if (prefixEnd > appendedLength) {
+            throw new IOException("wal prefix past the appended log");
+        }
+        long keep = appendedLength - prefixEnd;
+        if (keep > Integer.MAX_VALUE) {
+            throw new IOException("wal tail does not fit in memory");
+        }
+        ByteBuffer tail = ByteBuffer.allocate((int) keep);
+        if (keep > 0) {
+            readFully(tail, prefixEnd);
+            tail.flip();
+        }
         channel.truncate(0);
-        channel.force(true);
         channel.position(0);
-        forcedLength = 0;
-        appendedLength = 0;
-        writeForcedLength(0);
+        if (keep > 0) {
+            writeFully(tail);
+        }
+        channel.force(true);
+        appendedLength = keep;
+        forcedLength = prefixEnd > forcedLength ? 0 : forcedLength - prefixEnd;
+        writeForcedLength(forcedLength);
+        channel.position(appendedLength);
     }
 
     @Override
