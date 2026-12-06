@@ -18,6 +18,8 @@ final class CommitLog implements Closeable {
     private long forcedLength;
     private long appendedLength;
     private WalCrashPoint crashPoint = WalCrashPoint.NEVER;
+    private boolean failNextAppend;
+    private boolean failNextForce;
 
     private CommitLog(Path directory, FileChannel channel) {
         this.forcedLengthFile = directory.resolve(FORCED_LENGTH_NAME);
@@ -37,7 +39,19 @@ final class CommitLog implements Closeable {
         this.crashPoint = point;
     }
 
+    synchronized void failNextAppend() {
+        failNextAppend = true;
+    }
+
+    synchronized void failNextForce() {
+        failNextForce = true;
+    }
+
     synchronized long append(int key, Entry entry) throws IOException {
+        if (failNextAppend) {
+            failNextAppend = false;
+            throw new IOException("wal append failed");
+        }
         ByteBuffer buffer = ByteBuffer.wrap(RecordCodec.encode(key, entry));
         channel.position(appendedLength);
         writeFully(buffer);
@@ -49,6 +63,12 @@ final class CommitLog implements Closeable {
     }
 
     synchronized void forceThrough(long length) throws IOException {
+        if (failNextForce) {
+            failNextForce = false;
+            channel.truncate(forcedLength);
+            appendedLength = forcedLength;
+            throw new IOException("wal force failed");
+        }
         channel.force(true);
         if (length > forcedLength) {
             forcedLength = length;

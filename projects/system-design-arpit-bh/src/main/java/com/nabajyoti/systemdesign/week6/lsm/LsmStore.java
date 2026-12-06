@@ -182,7 +182,15 @@ public final class LsmStore implements Closeable {
         }
     }
 
-    // These four methods are only for tests.
+    // These methods are only for tests.
+    void failNextWalAppend() {
+        log.failNextAppend();
+    }
+
+    void failNextWalForce() {
+        log.failNextForce();
+    }
+
     void holdNextWalForce() {
         synchronized (writeLock) {
             holdNextForce = true;

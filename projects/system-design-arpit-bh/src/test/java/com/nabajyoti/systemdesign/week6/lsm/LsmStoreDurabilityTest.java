@@ -3,6 +3,7 @@ package com.nabajyoti.systemdesign.week6.lsm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +13,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -220,6 +222,151 @@ class LsmStoreDurabilityTest {
             }
             writers.shutdownNow();
             reader.shutdownNow();
+        }
+    }
+
+    @Test
+    void failedWalAppendFailsOnlyItsCallAndItsGroupMatesSurvive() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService writers = Executors.newFixedThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "lsm-append-failure-writer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        boolean forceHeld = false;
+        boolean forceReleased = false;
+        try {
+            // An earlier returned write gives the group something to be compared against.
+            store.put(1, 10);
+
+            store.holdNextWalForce();
+            forceHeld = true;
+
+            Future<Void> put2 = writers.submit(() -> { store.put(2, 20); return null; });
+            awaitCondition(() -> store.callsWaitingForWalForce() == 1
+                            && store.walForcesStarted() == 1,
+                    "put(2, 20) must be the only waiter on the held force");
+
+            store.failNextWalAppend();
+            assertThrows(IOException.class, () -> store.put(3, 30),
+                    "a failed append must fail only the call that made it");
+
+            Future<Void> put4 = writers.submit(() -> { store.put(4, 40); return null; });
+            awaitCondition(() -> store.callsWaitingForWalForce() == 2,
+                    "put(2, 20) and put(4, 40) must share the held force");
+
+            store.releaseWalForce();
+            forceReleased = true;
+            put2.get(10, TimeUnit.SECONDS);
+            put4.get(10, TimeUnit.SECONDS);
+
+            assertEquals(Optional.of(10), store.get(1), "the earlier put is still visible");
+            assertEquals(Optional.of(20), store.get(2), "the group mate survives the failed append");
+            assertTrue(store.get(3).isEmpty(), "the failed append is not visible");
+            assertEquals(Optional.of(40), store.get(4), "the later group mate survives");
+
+            store.put(5, 50);
+
+            // Leave the first store open: close flushes the memtable into a run-*.sst.
+            LsmStore reopened = LsmStore.open(directory);
+            assertEquals(Optional.of(10), reopened.get(1), "the earlier put replays");
+            assertEquals(Optional.of(20), reopened.get(2), "the surviving group member replays");
+            assertTrue(reopened.get(3).isEmpty(), "the failed append must not replay");
+            assertEquals(Optional.of(40), reopened.get(4), "the surviving group member replays");
+            assertEquals(Optional.of(50), reopened.get(5), "the later returned write replays");
+            // Neither store is closed before this check.
+        } finally {
+            if (forceHeld && !forceReleased) {
+                store.releaseWalForce();
+            }
+            writers.shutdownNow();
+        }
+    }
+
+    @Test
+    void failedWalForceFailsEveryCallInItsGroupAndNothingIsVisible() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService writers = Executors.newFixedThreadPool(3, runnable -> {
+            Thread thread = new Thread(runnable, "lsm-force-failure-writer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        boolean forceHeld = false;
+        boolean forceReleased = false;
+        try {
+            store.put(1, 10);
+
+            store.holdNextWalForce();
+            forceHeld = true;
+            store.failNextWalForce();
+
+            List<Callable<Void>> writes = List.of(
+                    () -> { store.put(2, 20); return null; },
+                    () -> { store.put(3, 30); return null; },
+                    () -> { store.delete(1); return null; });
+            List<Future<Void>> calls = new ArrayList<>();
+            for (Callable<Void> write : writes) {
+                calls.add(writers.submit(write));
+            }
+
+            awaitCondition(() -> store.callsWaitingForWalForce() == 3
+                            && store.walForcesStarted() == 1,
+                    "three overlapping writes must share one held WAL force");
+
+            store.releaseWalForce();
+            forceReleased = true;
+            for (Future<Void> call : calls) {
+                ExecutionException wrapped = assertThrows(ExecutionException.class,
+                        () -> call.get(10, TimeUnit.SECONDS),
+                        "every call in the failed group must fail");
+                assertInstanceOf(IOException.class, wrapped.getCause(),
+                        "the cause of the group failure must be IOException");
+            }
+
+            assertEquals(Optional.of(10), store.get(1), "no record from the failed group is applied");
+            assertTrue(store.get(2).isEmpty(), "put(2, 20) from the failed group is not visible");
+            assertTrue(store.get(3).isEmpty(), "put(3, 30) from the failed group is not visible");
+            NavigableMap<Integer, Integer> onlyEarlier = new TreeMap<>();
+            onlyEarlier.put(1, 10);
+            assertEquals(onlyEarlier, store.range(1, 4),
+                    "range(1, 4) shows only the earlier returned write");
+
+            // A new key, not a retry of the failed group.
+            store.put(9, 90);
+            assertEquals(Optional.of(10), store.get(1), "the earlier write stays visible");
+            assertTrue(store.get(2).isEmpty(), "the failed group stays hidden");
+            assertTrue(store.get(3).isEmpty(), "the failed group stays hidden");
+            assertEquals(Optional.of(90), store.get(9), "the new returned write is visible");
+
+            // Leave the first store open: close flushes the memtable into a run-*.sst.
+            LsmStore reopened = LsmStore.open(directory);
+            assertEquals(Optional.of(10), reopened.get(1), "the earlier write replays");
+            assertTrue(reopened.get(2).isEmpty(), "the failed group does not replay");
+            assertTrue(reopened.get(3).isEmpty(), "the failed group does not replay");
+            assertEquals(Optional.of(90), reopened.get(9), "the new write replays");
+
+            // Retry the failed group on the reopened store; its force is not failed.
+            reopened.put(2, 20);
+            reopened.put(3, 30);
+            reopened.delete(1);
+
+            assertTrue(reopened.get(1).isEmpty(), "the retry's delete is visible");
+            assertEquals(Optional.of(20), reopened.get(2), "the retried put is visible");
+            assertEquals(Optional.of(30), reopened.get(3), "the retried put is visible");
+            assertEquals(Optional.of(90), reopened.get(9), "the new write stays visible");
+
+            // Open a third store to check the retried writes were forced and replay.
+            LsmStore third = LsmStore.open(directory);
+            assertTrue(third.get(1).isEmpty(), "the retry's delete replays");
+            assertEquals(Optional.of(20), third.get(2), "the retried put replays");
+            assertEquals(Optional.of(30), third.get(3), "the retried put replays");
+            assertEquals(Optional.of(90), third.get(9), "the new write replays");
+            // No store is closed before this check.
+        } finally {
+            if (forceHeld && !forceReleased) {
+                store.releaseWalForce();
+            }
+            writers.shutdownNow();
         }
     }
 
