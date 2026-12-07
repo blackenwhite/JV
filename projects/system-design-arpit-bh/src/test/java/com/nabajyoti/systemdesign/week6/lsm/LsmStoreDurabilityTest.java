@@ -669,6 +669,21 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks a failed WAL seal clears the freeze request so later writes are not stuck.
+    @Test
+    void failedWalSealDoesNotLeaveWritersBlocked() throws Exception {
+        try (LsmStore store = LsmStore.open(directory)) {
+            store.put(1, 10);
+            store.failNextWalSeal();
+
+            assertThrows(IOException.class, store::flush);
+            assertTimeoutPreemptively(Duration.ofSeconds(2), () -> store.put(2, 20));
+
+            assertEquals(Optional.of(10), store.get(1));
+            assertEquals(Optional.of(20), store.get(2));
+        }
+    }
+
     // Creates a single-thread daemon executor with the given name.
     private static ExecutorService newPool(String name) {
         return Executors.newSingleThreadExecutor(runnable -> {

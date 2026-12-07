@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted design. Not implemented yet.
+Accepted design. Implementation is present; automated verification is pending.
 
 This note locks Shape A for the hang in `closeFailsWhenFlushShortensWalDuringHeldForce`. It sits next to [0001-acknowledge-writes-after-a-shared-force](0001-acknowledge-writes-after-a-shared-force.md) and keeps that ADR's durability rules.
 

@@ -4,11 +4,11 @@ import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.nio.file.DirectoryStream;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
@@ -31,6 +31,7 @@ final class CommitLog implements Closeable {
     private WalCrashPoint crashPoint = WalCrashPoint.NEVER;
     private boolean failNextAppend;
     private boolean failNextForce;
+    private boolean failNextSeal;
 
     private CommitLog(Path directory, FileChannel channel, long generation) {
         this.directory = directory;
@@ -109,7 +110,11 @@ final class CommitLog implements Closeable {
         failNextForce = true;
     }
 
-    synchronized long append(int key, Entry entry) throws IOException {
+    synchronized void failNextSeal() {
+        failNextSeal = true;
+    }
+
+    synchronized WalPosition append(int key, Entry entry) throws IOException {
         ensureChannelOpen();
         if (failNextAppend) {
             failNextAppend = false;
@@ -122,11 +127,18 @@ final class CommitLog implements Closeable {
             throw new InjectedWalCrash(crashPoint);
         }
         appendedLength += RecordFormat.RECORD_BYTES;
-        return appendedLength;
+        return new WalPosition(generation, appendedLength);
     }
 
-    synchronized void forceThrough(long length) throws IOException {
+    synchronized void forceThrough(WalPosition position) throws IOException {
         ensureChannelOpen();
+        if (position.generation() != generation) {
+            throw new IOException("WAL position belongs to a different generation");
+        }
+        long length = position.offset();
+        if (length < 0 || length > appendedLength) {
+            throw new IOException("WAL position is past the appended log");
+        }
         if (failNextForce) {
             failNextForce = false;
             channel.truncate(forcedLength);
@@ -183,39 +195,6 @@ final class CommitLog implements Closeable {
         }
     }
 
-    synchronized long forcedEnd() {
-        return forcedLength;
-    }
-
-    synchronized void dropThrough(long prefixEnd) throws IOException {
-        ensureChannelOpen();
-        if (prefixEnd <= 0) {
-            return;
-        }
-        if (prefixEnd > appendedLength) {
-            throw new IOException("wal prefix past the appended log");
-        }
-        long keep = appendedLength - prefixEnd;
-        if (keep > Integer.MAX_VALUE) {
-            throw new IOException("wal tail does not fit in memory");
-        }
-        ByteBuffer tail = ByteBuffer.allocate((int) keep);
-        if (keep > 0) {
-            readFully(tail, prefixEnd);
-            tail.flip();
-        }
-        channel.truncate(0);
-        channel.position(0);
-        if (keep > 0) {
-            writeFully(tail);
-        }
-        channel.force(true);
-        appendedLength = keep;
-        forcedLength = prefixEnd > forcedLength ? 0 : forcedLength - prefixEnd;
-        writeForcedLength(generation, forcedLength);
-        channel.position(appendedLength);
-    }
-
     synchronized void retire(Seal seal) throws IOException {
         if (seal.generation() >= generation) {
             throw new IOException("cannot retire the live WAL generation");
@@ -250,9 +229,16 @@ final class CommitLog implements Closeable {
     record Seal(long generation) {
     }
 
+    record WalPosition(long generation, long offset) {
+    }
+
     synchronized Seal sealCurrent() throws IOException {
         ensureChannelOpen();
-        if(generation == Long.MAX_VALUE) {
+        if (failNextSeal) {
+            failNextSeal = false;
+            throw new IOException("wal seal failed");
+        }
+        if (generation == Long.MAX_VALUE) {
             throw new IOException("WAL generation exhausted");
         }
 
@@ -284,15 +270,6 @@ final class CommitLog implements Closeable {
     private void writeFully(ByteBuffer buffer) throws IOException {
         while (buffer.hasRemaining()) {
             channel.write(buffer);
-        }
-    }
-
-    private void readFully(ByteBuffer buffer, long position) throws IOException {
-        while (buffer.hasRemaining()) {
-            int read = channel.read(buffer, position + buffer.position());
-            if (read < 0) {
-                throw new IOException("short read");
-            }
         }
     }
 
