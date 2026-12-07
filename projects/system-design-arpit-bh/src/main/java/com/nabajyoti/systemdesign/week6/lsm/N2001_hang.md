@@ -40,3 +40,26 @@ One instrumented N=2000 run showed this:
 - 2001 hangs the same way once the bad offset exists. It is also the first count that can leave a writer blocked on a full `active` memtable while `frozen` is still set.
 
 A run passes when the shorten happens while no group is inside the 2 ms wait. `forceThrough` then never stores an offset from before the shorten. Repeat 2000 and the next run can still stick after the speed line.
+
+
+---
+
+
+
+
+## What is wrong
+
+A writer remembers a byte position in the log, then lets go of the lock for up to 2 ms. During that wait the flush cuts the front off the log. The writer wakes up and stores the old position as the durable end. That position is past the end of the shorter log. The next flush tries to cut up to it, throws `wal prefix past the appended log`, and the flush thread exits while `frozen` is still set. `close()` then waits in `awaitFrozenCleared` and never returns.
+
+All 2001 puts had already returned. The process sticks in `close()`, not in put 2001.
+
+## Proof
+
+* **The failure is reliable.** Seven runs of `LsmWriteLoad` at N=2001 failed 7/7. Five hung. The main thread was in `LsmStore.awaitFrozenCleared` (`LsmStore.java:775`), called from `close` (`LsmStore.java:319`). The `lsm-flush` thread was already gone. The other two exited with `wal prefix past the appended log` from `CommitLog.dropThrough` (`CommitLog.java:114`) during `close`.
+* **The bad number is stored in one place.** In the traced run the group had appended through offset 11682. The flush shortened the log to 2682 bytes while that group was waiting. `forceThrough(11682)` then ran with `appendedLength` already 2682. `forceThrough` stores `length` whenever it is larger than `forcedLength` (`CommitLog.java:73-76`). It does not check `appendedLength`. The caller passes `group.end`, captured before that wait (`LsmStore.java:137-139`). The wait is `writeLock.wait` inside `awaitGroupWindow` (`LsmStore.java:169`), so the flush can take the lock and shorten the log.
+* **That stored number kills the flusher.** The next flush read 11682 as its prefix and called `dropThrough`. The log was only 9009 bytes, so `dropThrough` threw. `finishFrozen` calls `dropThrough` before it clears `frozen` (`LsmStore.java:740-743`). `runFlusher` catches the `IOException` and returns (`LsmStore.java:677-678`). Nothing else clears `frozen`, so `close()` waits forever.
+* **Removing that one store removes the failure.** On a scratch copy, `forceThrough` returned immediately when `length > appendedLength`. Five runs at N=2001 passed 5/5 (`check=PASS`, 2001 keys, 0 mismatches). The unmodified code had failed 7/7.
+
+The exact byte counts in `N2001_hang.md` (1800, 9000) were one run's numbers. Live runs use the same shape with different group boundaries. `flushPending` was set by `finishGroup` when the active memtable refilled, not by the first `finishFrozen`.
+
+The early return was only the test of the cause. It skipped the sync as well as the bad store. A passing load check does not make that the fix.

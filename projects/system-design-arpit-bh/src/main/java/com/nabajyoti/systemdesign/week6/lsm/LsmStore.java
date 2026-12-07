@@ -118,16 +118,17 @@ public final class LsmStore implements Closeable {
         }
     }
 
+    // TODO: Need to refactor as the code does not clearly tell what the function is doing
     private void finishGroup(SyncGroup group) {
         synchronized (writeLock) {
             try {
-                if (group.forceCounted) {
+                if (group.forceCounted) { // test path: Refactor if possible TODO
                     while (holdNextForce) {
                         writeLock.wait();
                     }
                 } else {
                     awaitGroupWindow(group);
-                    forcesStarted++;
+                    forcesStarted++; // only tests use this TODO
                 }
                 group.closed = true;
                 if (openGroup == group) {
