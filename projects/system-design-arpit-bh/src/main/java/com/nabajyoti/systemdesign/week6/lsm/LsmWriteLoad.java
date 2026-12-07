@@ -15,7 +15,7 @@ import java.util.stream.Stream;
 
 public final class LsmWriteLoad {
 
-    private static final int N = 2001;
+    private static final int N = 50001;
     private static final int THREADS = 100;
 
     private LsmWriteLoad() {

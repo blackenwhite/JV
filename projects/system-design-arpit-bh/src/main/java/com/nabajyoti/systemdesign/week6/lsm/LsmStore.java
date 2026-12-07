@@ -705,7 +705,13 @@ public final class LsmStore implements Closeable {
                 Thread.currentThread().interrupt();
                 return;
             } catch (IOException failure) {
-                return;
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                continue;
             }
             synchronized (writeLock) {
                 if (closing && !(frozen == null && flushPending)) {
