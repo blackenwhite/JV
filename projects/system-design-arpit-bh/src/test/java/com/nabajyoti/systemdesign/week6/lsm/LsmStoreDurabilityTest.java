@@ -29,6 +29,7 @@ class LsmStoreDurabilityTest {
     @TempDir
     Path directory;
 
+    // Checks that a returned put and delete survive reopen without a flush.
     @Test
     void returnedPutAndDeleteSurviveOpenWithoutFlush() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -50,6 +51,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a write crashed after WAL append but before force is absent after open.
     @Test
     void crashAfterWalAppendBeforeForceIsNotVisibleAfterOpen() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -74,6 +76,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that overlapping put and delete calls share one WAL force.
     @Test
     void overlappingPutAndDeleteShareOneWalForce() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -146,6 +149,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that reads during an in-flight group see only earlier values.
     @Test
     void readsDuringAnInFlightGroupSeeOnlyTheEarlierValues() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -227,6 +231,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a failed WAL append fails only its call while group mates survive.
     @Test
     void failedWalAppendFailsOnlyItsCallAndItsGroupMatesSurvive() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -285,6 +290,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a failed WAL force fails every call in its group and leaves nothing visible.
     @Test
     void failedWalForceFailsEveryCallInItsGroupAndNothingIsVisible() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -372,6 +378,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a hundred overlapping writes share one force and apply in log order.
     @Test
     void hundredOverlappingWritesShareOneForceAndApplyInLogOrder() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -434,6 +441,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a returned write survives while its flush is not yet in the manifest.
     @Test
     void aReturnedWriteSurvivesWhileItsFlushIsNotYetInTheManifest() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -478,6 +486,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that close waits for the background flush, then flushes the active memtable.
     @Test
     void closeWaitsForTheBackgroundFlushThenFlushesTheActiveMemtable() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -516,6 +525,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a failed flush keeps the returned write.
     @Test
     void aFailedFlushKeepsTheReturnedWrite() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -549,6 +559,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that a put waits when the fresh memtable is full and the frozen one is still flushing.
     @Test
     void aPutWaitsWhenTheFreshMemtableIsFullAndTheFrozenOneIsStillFlushing() throws Exception {
         LsmStore store = LsmStore.open(directory);
@@ -657,6 +668,77 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks that close returns after a flush that overlaps a held WAL force.
+    @Test
+    void closeSurvivesFlushDuringHeldForce() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        ExecutorService writers = Executors.newFixedThreadPool(2, runnable -> {
+            Thread thread = new Thread(runnable, "lsm-held-force-writer");
+            thread.setDaemon(true);
+            return thread;
+        });
+        boolean flushHeld = false;
+        boolean flushReleased = false;
+        boolean forceHeld = false;
+        boolean forceReleased = false;
+        try {
+            store.holdNextFlush();
+            flushHeld = true;
+
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+            awaitCondition(() -> store.memtableSize() == 0,
+                    "the background flusher must freeze the full memtable while its flush is held");
+
+            awaitCondition(() -> Files.exists(directory.resolve("WAL.0")),
+                    "freezing the memtable must seal the current WAL as WAL.0");
+
+            store.holdNextWalForce();
+            forceHeld = true;
+
+            List<Callable<Void>> writes = List.of(
+                    () -> { store.put(1000, 1000); return null; },
+                    () -> { store.put(1001, 1001); return null; });
+            List<Future<Void>> calls = new ArrayList<>();
+            for (Callable<Void> write : writes) {
+                calls.add(writers.submit(write));
+            }
+            awaitCondition(() -> store.callsWaitingForWalForce() == 2
+                            && store.walForcesStarted() == 1,
+                    "two writes must be parked in the held WAL force");
+
+            store.releaseFlush();
+            flushReleased = true;
+            awaitCondition(() -> Files.notExists(directory.resolve("WAL.0")),
+                    "the flush must publish before retiring the sealed WAL while the force is held");
+
+            store.releaseWalForce();
+            forceReleased = true;
+            for (Future<Void> call : calls) {
+                call.get(10, TimeUnit.SECONDS);
+            }
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10), store::close,
+                    "close must return after the overlapping flush and force");
+            try (LsmStore reopened = LsmStore.open(directory)) {
+                assertEquals(Optional.of(1000), reopened.get(1000),
+                        "the returned put from the held force survives close and open");
+                assertEquals(Optional.of(1001), reopened.get(1001),
+                        "the returned put from the held force survives close and open");
+                assertEquals(Optional.of(0), reopened.get(0),
+                        "the earlier returned put survives close and open");
+            }
+        } finally {
+            if (forceHeld && !forceReleased) {
+                store.releaseWalForce();
+            }
+            if (flushHeld && !flushReleased) {
+                store.releaseFlush();
+            }
+            writers.shutdownNow();
+        }
+    }
+
+    // Returns the current WAL file size in bytes.
     private long walSize() {
         try {
             return Files.size(directory.resolve(CommitLog.FILE_NAME));
@@ -665,6 +747,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Creates a single-thread daemon executor with the given name.
     private static ExecutorService newPool(String name) {
         return Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, name);
@@ -673,6 +756,7 @@ class LsmStoreDurabilityTest {
         });
     }
 
+    // Submits puts for every key from firstKey through lastKey and waits for them.
     private static void putBatch(LsmStore store, int firstKey, int lastKey) throws Exception {
         ExecutorService batch = newPool("lsm-durability-batch");
         try {
@@ -692,6 +776,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Returns true when the manifest lists a level-1 run.
     private static boolean hasLevelOneRun(Path directory) {
         try {
             return Manifest.read(directory).orElseThrow().runIdAt(1).isPresent();
@@ -700,6 +785,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Waits until the manifest lists a level-1 run, or fails with the given message.
     private static void awaitLevelOneRun(Path directory, String message) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (!hasLevelOneRun(directory)) {
@@ -715,6 +801,7 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Asserts the store matches the expected state after the hundred-write scenario.
     private static void assertHundredWriteState(LsmStore store) throws Exception {
         assertEquals(Optional.of(2), store.get(99),
                 "the later append put(99, 2) wins over put(99, 1)");
@@ -739,6 +826,7 @@ class LsmStoreDurabilityTest {
                 "range(1, 100) agrees with the gets");
     }
 
+    // Asserts the store shows the in-flight group's values after they apply.
     private static void assertGroupVisible(LsmStore store) throws Exception {
         assertEquals(Optional.of(11), store.get(1), "put(1, 11) is visible after the group");
         assertTrue(store.get(2).isEmpty(), "delete(2) is visible after the group");
@@ -752,6 +840,7 @@ class LsmStoreDurabilityTest {
         assertEquals(live, store.range(1, 6), "range(1, 6) after the group");
     }
 
+    // Spins until the condition is true, or fails with the given message.
     private static void awaitCondition(BooleanSupplier condition, String message) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (!condition.getAsBoolean()) {
