@@ -47,8 +47,8 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 
 ## LSM tree
 
-- [LSM v1](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/lsm/). This is a single-threaded store with integer keys. The memtable is a `TreeMap`. A flush writes immutable sorted run files. `get` searches from the newest run to the oldest. `delete` stores a tombstone flag. `range` merges the sources. It then drops tombstones.
-- A seeded property test checks that `get` and `range` match a `TreeMap`. The check includes a close and a reopen. Crash injection kills the process during a flush. The files left on disk are either the old runs or the complete new run. `lsm-v1-decision-log.md` in that package records the invariants.
+- [LSM store](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/lsm/). This is a single-process store with integer keys and integer values. Writers share a commit log force in a short sync group. A write returns only after that force, then a background flush turns a full memtable into a sorted run. When a memtable freezes, the store seals the live WAL and later retires the sealed file after the manifest names the run.
+- `get` and `range` read the active memtable, the frozen memtable, and the runs from newest to oldest. `delete` stores a tombstone. Crash injection covers the WAL force, flush, and compaction paths. The durability tests check that a returned write survives open without a flush. `week6-lsm/` holds the glossary, the durability ADRs, and the baseline numbers.
 
 ## Two-phase commit
 
