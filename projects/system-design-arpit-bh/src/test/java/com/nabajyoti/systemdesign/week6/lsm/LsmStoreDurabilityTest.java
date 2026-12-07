@@ -684,6 +684,32 @@ class LsmStoreDurabilityTest {
         }
     }
 
+    // Checks a failed background seal is retried so later puts and close are not stuck.
+    @Test
+    void failedBackgroundWalSealDoesNotLeaveWritersBlocked() throws Exception {
+        LsmStore store = LsmStore.open(directory);
+        try {
+            store.failNextWalSeal();
+            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
+
+            assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> store.put(LsmStore.MEMTABLE_RECORD_LIMIT, LsmStore.MEMTABLE_RECORD_LIMIT),
+                    "a later put must return after the background seal is retried");
+            assertTimeoutPreemptively(Duration.ofSeconds(10), store::close,
+                    "close must return after the background seal is retried");
+
+            try (LsmStore reopened = LsmStore.open(directory)) {
+                assertEquals(Optional.of(0), reopened.get(0));
+                assertEquals(Optional.of(LsmStore.MEMTABLE_RECORD_LIMIT - 1),
+                        reopened.get(LsmStore.MEMTABLE_RECORD_LIMIT - 1));
+                assertEquals(Optional.of(LsmStore.MEMTABLE_RECORD_LIMIT),
+                        reopened.get(LsmStore.MEMTABLE_RECORD_LIMIT));
+            }
+        } finally {
+            store.close();
+        }
+    }
+
     // Creates a single-thread daemon executor with the given name.
     private static ExecutorService newPool(String name) {
         return Executors.newSingleThreadExecutor(runnable -> {
