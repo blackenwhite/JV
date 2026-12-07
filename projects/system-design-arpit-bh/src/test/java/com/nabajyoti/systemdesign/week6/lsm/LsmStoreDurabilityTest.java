@@ -599,75 +599,6 @@ class LsmStoreDurabilityTest {
         }
     }
 
-    // Overlaps a flush with a held WAL force, then checks close and reopen; added to pin the shutdown hang and "wal prefix past the appended log" throw.
-    @Test
-    void closeFailsWhenFlushShortensWalDuringHeldForce() throws Exception {
-        LsmStore store = LsmStore.open(directory);
-        ExecutorService writers = Executors.newFixedThreadPool(2, runnable -> {
-            Thread thread = new Thread(runnable, "lsm-held-force-writer");
-            thread.setDaemon(true);
-            return thread;
-        });
-        boolean flushHeld = false;
-        boolean flushReleased = false;
-        boolean forceHeld = false;
-        boolean forceReleased = false;
-        try {
-            store.holdNextFlush();
-            flushHeld = true;
-
-            putBatch(store, 0, LsmStore.MEMTABLE_RECORD_LIMIT - 1);
-            awaitCondition(() -> store.memtableSize() == 0,
-                    "the background flusher must freeze the full memtable while its flush is held");
-
-            long appendedBeforeShorten = walSize();
-
-            store.holdNextWalForce();
-            forceHeld = true;
-
-            List<Callable<Void>> writes = List.of(
-                    () -> { store.put(1000, 1000); return null; },
-                    () -> { store.put(1001, 1001); return null; });
-            List<Future<Void>> calls = new ArrayList<>();
-            for (Callable<Void> write : writes) {
-                calls.add(writers.submit(write));
-            }
-            awaitCondition(() -> store.callsWaitingForWalForce() == 2
-                            && store.walForcesStarted() == 1,
-                    "two writes must be parked in the held WAL force");
-
-            store.releaseFlush();
-            flushReleased = true;
-            awaitCondition(() -> walSize() < appendedBeforeShorten,
-                    "the flush must shorten the WAL while the force is still held");
-
-            store.releaseWalForce();
-            forceReleased = true;
-            for (Future<Void> call : calls) {
-                call.get(10, TimeUnit.SECONDS);
-            }
-
-            assertTimeoutPreemptively(Duration.ofSeconds(10), store::close,
-                    "close must return after the overlapping flush and force");
-            try (LsmStore reopened = LsmStore.open(directory)) {
-                assertEquals(Optional.of(1000), reopened.get(1000),
-                        "the returned put from the held force survives close and open");
-                assertEquals(Optional.of(1001), reopened.get(1001),
-                        "the returned put from the held force survives close and open");
-                assertEquals(Optional.of(0), reopened.get(0),
-                        "the earlier returned put survives close and open");
-            }
-        } finally {
-            if (forceHeld && !forceReleased) {
-                store.releaseWalForce();
-            }
-            if (flushHeld && !flushReleased) {
-                store.releaseFlush();
-            }
-            writers.shutdownNow();
-        }
-    }
-
     // Checks that close returns after a flush that overlaps a held WAL force.
     @Test
     void closeSurvivesFlushDuringHeldForce() throws Exception {
@@ -735,15 +666,6 @@ class LsmStoreDurabilityTest {
                 store.releaseFlush();
             }
             writers.shutdownNow();
-        }
-    }
-
-    // Returns the current WAL file size in bytes.
-    private long walSize() {
-        try {
-            return Files.size(directory.resolve(CommitLog.FILE_NAME));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
         }
     }
 

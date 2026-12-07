@@ -7,32 +7,69 @@ import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.DirectoryStream;
+import java.nio.file.StandardCopyOption;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 final class CommitLog implements Closeable {
 
     static final String FILE_NAME = "WAL";
     private static final String FORCED_LENGTH_NAME = "WAL.forced";
+    private static final Pattern SEALED_FILE = Pattern.compile("WAL\\.(\\d+)");
 
+
+    private final Path directory;
     private final Path forcedLengthFile;
-    private final FileChannel channel;
+    private FileChannel channel;
+    private long generation;
     private long forcedLength;
     private long appendedLength;
+
     private WalCrashPoint crashPoint = WalCrashPoint.NEVER;
     private boolean failNextAppend;
     private boolean failNextForce;
 
-    private CommitLog(Path directory, FileChannel channel) {
+    private CommitLog(Path directory, FileChannel channel, long generation) {
+        this.directory = directory;
         this.forcedLengthFile = directory.resolve(FORCED_LENGTH_NAME);
         this.channel = channel;
+        this.generation = generation;
     }
 
     static CommitLog open(Path directory) throws IOException {
-        FileChannel channel = FileChannel.open(
+        long generation = nextGeneration(directory);
+        FileChannel channel = openLiveChannel(directory);
+        return new CommitLog(directory, channel, generation);
+    }
+
+    private static long nextGeneration(Path directory) throws IOException {
+        long highestGeneration = -1;
+        try (DirectoryStream<Path> files =
+                     Files.newDirectoryStream(directory, FILE_NAME + ".*")) {
+            for (Path file : files) {
+                Matcher match = SEALED_FILE.matcher(file.getFileName().toString());
+                if (match.matches()) {
+                    highestGeneration = Math.max(highestGeneration, Long.parseLong(match.group(1)));
+                }
+            }
+        }
+        if (highestGeneration == Long.MAX_VALUE) {
+            // TODO: fix this, find someway of getting the next id
+            // but for our throughput: 50K writes per second, it wont run out in a long long time
+            // so we are safe about this
+            throw new IOException("WAL generation exhausted");
+        }
+        return highestGeneration + 1;
+    }
+
+    private static FileChannel openLiveChannel(Path directory) throws IOException {
+        return FileChannel.open(
                 directory.resolve(FILE_NAME),
                 StandardOpenOption.CREATE,
                 StandardOpenOption.READ,
-                StandardOpenOption.WRITE);
-        return new CommitLog(directory, channel);
+                StandardOpenOption.WRITE
+        );
     }
 
     void injectCrash(WalCrashPoint point) {
@@ -48,6 +85,7 @@ final class CommitLog implements Closeable {
     }
 
     synchronized long append(int key, Entry entry) throws IOException {
+        ensureChannelOpen();
         if (failNextAppend) {
             failNextAppend = false;
             throw new IOException("wal append failed");
@@ -63,6 +101,7 @@ final class CommitLog implements Closeable {
     }
 
     synchronized void forceThrough(long length) throws IOException {
+        ensureChannelOpen();
         if (failNextForce) {
             failNextForce = false;
             channel.truncate(forcedLength);
@@ -77,6 +116,7 @@ final class CommitLog implements Closeable {
     }
 
     void replayInto(Memtable memtable) throws IOException {
+        ensureChannelOpen();
         long size = channel.size();
         long readable = Math.min(size, readForcedLength());
         readable -= readable % RecordFormat.RECORD_BYTES;
@@ -107,6 +147,7 @@ final class CommitLog implements Closeable {
     }
 
     synchronized void dropThrough(long prefixEnd) throws IOException {
+        ensureChannelOpen();
         if (prefixEnd <= 0) {
             return;
         }
@@ -135,8 +176,46 @@ final class CommitLog implements Closeable {
     }
 
     @Override
-    public void close() throws IOException {
-        channel.close();
+    public synchronized void close() throws IOException {
+        if (channel != null) {
+            FileChannel openChannel = channel;
+            channel = null;
+            openChannel.close();
+        }
+    }
+
+    record Seal(long generation) {
+    }
+
+    synchronized Seal sealCurrent() throws IOException {
+        ensureChannelOpen();
+        if(generation == Long.MAX_VALUE) {
+            throw new IOException("WAL generation exhausted");
+        }
+
+        long sealedGeneration = generation;
+        Path sealedFile = directory.resolve(FILE_NAME + "." + sealedGeneration);
+        if (Files.exists(sealedFile)) {
+            throw new IOException("sealed WAL generation already exists: " + sealedFile);
+        }
+
+        channel.force(true);
+        Files.move(
+                directory.resolve(FILE_NAME),
+                sealedFile,
+                StandardCopyOption.ATOMIC_MOVE
+        );
+
+        generation = sealedGeneration + 1;
+        appendedLength = 0;
+        forcedLength = 0;
+
+        FileChannel sealedChannel = channel;
+        channel = null;
+        sealedChannel.close();
+        ensureChannelOpen();
+
+        return new Seal(sealedGeneration);
     }
 
     private void writeFully(ByteBuffer buffer) throws IOException {
@@ -151,6 +230,12 @@ final class CommitLog implements Closeable {
             if (read < 0) {
                 throw new IOException("short read");
             }
+        }
+    }
+
+    private void ensureChannelOpen() throws IOException {
+        if (channel == null || !channel.isOpen()) {
+            channel = openLiveChannel(directory);
         }
     }
 
