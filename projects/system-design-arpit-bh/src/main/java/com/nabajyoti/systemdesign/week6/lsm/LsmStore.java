@@ -9,13 +9,17 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.*;
 import java.nio.file.DirectoryStream;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class LsmStore implements Closeable {
 
+    private static final ConcurrentHashMap<Path, Object> DIRECTORY_LOCKS = new ConcurrentHashMap<>();
+
     private final Path directory;
-    private final Memtable memtable = new Memtable();
+    private volatile Memtable active = new Memtable();
+    private volatile Memtable frozen;
     private CommitLog log;
     private long nextRunId = 1;
     private Manifest manifest = Manifest.empty();
@@ -35,8 +39,19 @@ public final class LsmStore implements Closeable {
     private boolean holdNextForce;
     private int callsWaiting;
     private int forcesStarted;
+    private final Object flushIo = new Object();
+    private final Object flushGate = new Object();
+    private Thread flusher;
+    private boolean flushPending;
+    private boolean closing;
+    private boolean holdFlush;
+    private boolean failNextFlush;
+    private int failedFlushCount;
 
-    private LsmStore (Path directory) {
+    private CommitLog.Seal frozenSeal;
+    private boolean sealRequested;
+
+    private LsmStore(Path directory) {
         this.directory = directory;
     }
 
@@ -44,9 +59,12 @@ public final class LsmStore implements Closeable {
         Files.createDirectories(directory);
         LsmStore store = new LsmStore(directory);
         try {
-            store.recover();
-            store.log = CommitLog.open(directory);
-            store.log.replayInto(store.memtable);
+            synchronized (store.directoryLock()) {
+                store.recover();
+                store.log = CommitLog.open(directory, store.manifest.walFloor());
+                store.log.replayInto(store.active);
+            }
+            store.startFlusher();
             return store;
         } catch (IOException | RuntimeException error) {
             store.closeQuietly();
@@ -56,12 +74,10 @@ public final class LsmStore implements Closeable {
 
     public void put(int key, int value) throws IOException {
         acknowledge(key, new Entry.Value(value));
-        flushIfFull();
     }
 
     public void delete(int key) throws IOException {
         acknowledge(key, new Entry.Tombstone());
-        flushIfFull();
     }
 
     private void acknowledge(int key, Entry entry) throws IOException {
@@ -69,7 +85,19 @@ public final class LsmStore implements Closeable {
         boolean leader;
         synchronized (writeLock) {
             ensureOpen();
-            long end = log.append(key, entry);
+            while (sealRequested
+                    || (active.size() >= MEMTABLE_RECORD_LIMIT
+                    && (frozen != null || flushPending))) {
+                try {
+                    writeLock.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", interrupted);
+                }
+                ensureOpen();
+            }
+
+            CommitLog.WalPosition end = log.append(key, entry);
             leader = false;
             if (openGroup == null) {
                 openGroup = new SyncGroup();
@@ -96,26 +124,30 @@ public final class LsmStore implements Closeable {
         }
     }
 
+    // TODO: Need to refactor as the code does not clearly tell what the function is doing
     private void finishGroup(SyncGroup group) {
         synchronized (writeLock) {
             try {
-                if (group.forceCounted) {
+                if (group.forceCounted) { // test path: Refactor if possible TODO
                     while (holdNextForce) {
                         writeLock.wait();
                     }
                 } else {
                     awaitGroupWindow(group);
-                    forcesStarted++;
+                    forcesStarted++; // only tests use this TODO
                 }
                 group.closed = true;
                 if (openGroup == group) {
                     openGroup = null;
                 }
-                long end = group.end;
+                CommitLog.WalPosition end = group.end;
                 List<PendingWrite> batch = List.copyOf(group.records);
                 log.forceThrough(end);
                 for (PendingWrite pending : batch) {
                     apply(pending);
+                }
+                if (active.size() >= MEMTABLE_RECORD_LIMIT) {
+                    flushPending = true;
                 }
                 group.applied = true;
                 writeLock.notifyAll();
@@ -125,6 +157,31 @@ public final class LsmStore implements Closeable {
             } catch (IOException | RuntimeException failure) {
                 markFailed(group, failure);
             }
+        }
+    }
+
+    private CommitLog.Seal freezeActiveLocked() throws IOException {
+        sealRequested = true;
+        writeLock.notifyAll();
+        try {
+            while (openGroup != null) {
+                try {
+                    writeLock.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", interrupted);
+                }
+            }
+
+            CommitLog.Seal seal = log.sealCurrent();
+            frozen = active;
+            frozenSeal = seal;
+            active = new Memtable();
+            flushPending = false;
+            return seal;
+        } finally {
+            sealRequested = false;
+            writeLock.notifyAll();
         }
     }
 
@@ -177,12 +234,24 @@ public final class LsmStore implements Closeable {
 
     private void apply(PendingWrite pending) {
         switch (pending.entry()) {
-            case Entry.Value value -> memtable.put(pending.key(), value.value());
-            case Entry.Tombstone ignored -> memtable.delete(pending.key());
+            case Entry.Value value -> active.put(pending.key(), value.value());
+            case Entry.Tombstone ignored -> active.delete(pending.key());
         }
     }
 
-    // These four methods are only for tests.
+    // These methods are only for tests.
+    void failNextWalAppend() {
+        log.failNextAppend();
+    }
+
+    void failNextWalForce() {
+        log.failNextForce();
+    }
+
+    void failNextWalSeal() {
+        log.failNextSeal();
+    }
+
     void holdNextWalForce() {
         synchronized (writeLock) {
             holdNextForce = true;
@@ -209,9 +278,28 @@ public final class LsmStore implements Closeable {
         }
     }
 
-    private void flushIfFull() throws IOException {
-        if (memtable.size() >= MEMTABLE_RECORD_LIMIT) {
-            flush();
+    void holdNextFlush() {
+        synchronized (flushGate) {
+            holdFlush = true;
+        }
+    }
+
+    void releaseFlush() {
+        synchronized (flushGate) {
+            holdFlush = false;
+            flushGate.notifyAll();
+        }
+    }
+
+    void failNextFlush() {
+        synchronized (flushGate) {
+            failNextFlush = true;
+        }
+    }
+
+    int failedFlushes() {
+        synchronized (flushGate) {
+            return failedFlushCount;
         }
     }
 
@@ -219,9 +307,17 @@ public final class LsmStore implements Closeable {
         ensureOpen();
         lastGetRunsProbed = 0;
         lastGetDiskReads = 0;
-        Optional<Entry> inMemtable = memtable.entry(key);
-        if(inMemtable.isPresent()) {
+        Memtable current = active;
+        Optional<Entry> inMemtable = current.entry(key);
+        if (inMemtable.isPresent()) {
             return visible(inMemtable.get());
+        }
+        Memtable iced = frozen;
+        if (iced != null) {
+            Optional<Entry> inFrozen = iced.entry(key);
+            if (inFrozen.isPresent()) {
+                return visible(inFrozen.get());
+            }
         }
 
         for (SsTable run : runs.values()) {
@@ -244,6 +340,18 @@ public final class LsmStore implements Closeable {
             return;
         }
         try {
+            if (flusher != null) {
+                synchronized (writeLock) {
+                    closing = true;
+                    writeLock.notifyAll();
+                }
+                try {
+                    flusher.join();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", interrupted);
+                }
+            }
             flush();
             IOException failure = null;
             for (SsTable run : runs.values()) {
@@ -279,7 +387,14 @@ public final class LsmStore implements Closeable {
             throw new IllegalArgumentException("lo > hi");
         }
         TreeMap<Integer, Entry> newest = new TreeMap<>();
-        newest.putAll(memtable.snapshot().subMap(lo, hi));
+        Memtable current = active;
+        Memtable iced = frozen;
+        newest.putAll(current.snapshot().subMap(lo, hi));
+        if (iced != null) {
+            for (var record : iced.snapshot().subMap(lo, hi).entrySet()) {
+                newest.putIfAbsent(record.getKey(), record.getValue());
+            }
+        }
         for (SsTable run : runs.values()) {
             for (var record : run.entriesInRange(lo, hi).entrySet()) {
                 newest.putIfAbsent(record.getKey(), record.getValue());
@@ -287,8 +402,8 @@ public final class LsmStore implements Closeable {
         }
         TreeMap<Integer, Integer> live = new TreeMap<>();
         for (var record : newest.entrySet()) {
-            if (record.getValue() instanceof Entry.Value value) {
-                live.put(record.getKey(), value.value());
+            if (record.getValue() instanceof Entry.Value(int value1)) {
+                live.put(record.getKey(), value1);
             }
         }
         return live;
@@ -297,7 +412,7 @@ public final class LsmStore implements Closeable {
     private static Optional<Integer> visible(Entry entry) {
         return switch (entry) {
             case Entry.Tombstone ignored -> Optional.empty();
-            case Entry.Value  live -> Optional.of(live.value());
+            case Entry.Value live -> Optional.of(live.value());
         };
     }
 
@@ -310,13 +425,40 @@ public final class LsmStore implements Closeable {
 
     public void flush(FlushCrashPoint crashAt) throws IOException {
         ensureOpen();
+        while (true) {
+            awaitFrozenCleared();
+            synchronized (flushIo) {
+                Memtable toFlush;
+                CommitLog.Seal seal;
+                synchronized (writeLock) {
+                    if (frozen != null) {
+                        toFlush = null;
+                        seal = null;
+                    } else if (active.isEmpty()) {
+                        return;
+                    } else {
+                        seal = freezeActiveLocked();
+                        toFlush = frozen;
+                    }
+                }
+                if (toFlush == null) {
+                    continue;
+                }
+                publishCallerFlush(toFlush, seal, crashAt);
+                return;
+            }
+        }
+    }
+
+    private void writeRun(
+            NavigableMap<Integer, Entry> records,
+            CommitLog.Seal seal,
+            FlushCrashPoint crashAt) throws IOException {
         lastFlushBytesWritten = 0;
-        if (memtable.isEmpty()) {
+        if (records.isEmpty()) {
             return;
         }
-        log.dropForcedRecords();
         Long supersededRunId = manifest.runIdAt(FLUSH_LEVEL).orElse(null);
-        NavigableMap<Integer, Entry> records = memtable.snapshot();
         if (supersededRunId != null) {
             String supersededFile = "run-" + supersededRunId + ".sst";
             try (SsTable old = SsTable.open(directory.resolve(supersededFile))) {
@@ -338,8 +480,10 @@ public final class LsmStore implements Closeable {
         Files.move(tmp, sst, StandardCopyOption.ATOMIC_MOVE);
         crashIf(crashAt, FlushCrashPoint.AFTER_RUN_RENAME);
 
-        manifest = manifest.withRun(FLUSH_LEVEL, id);
-        Manifest.write(directory, manifest);
+        Manifest nextManifest =
+                manifest.withRun(FLUSH_LEVEL, id).withWalFloor(seal.generation());
+        Manifest.write(directory, nextManifest);
+        manifest = nextManifest;
         crashIf(crashAt, FlushCrashPoint.AFTER_RENAME);
 
         SsTable stale = runs.put(FLUSH_LEVEL, SsTable.open(sst));
@@ -350,7 +494,6 @@ public final class LsmStore implements Closeable {
             Files.deleteIfExists(directory.resolve("run-" + supersededRunId + ".sst"));
         }
         crashIf(crashAt, FlushCrashPoint.AFTER_ADD_RUN);
-        memtable.clear();
         cascadeFrom(FLUSH_LEVEL);
     }
 
@@ -464,6 +607,7 @@ public final class LsmStore implements Closeable {
             for (Path run : runFiles) {
                 Files.deleteIfExists(run);
             }
+            Manifest.write(directory, manifest);
             return;
         }
         manifest = persisted.get();
@@ -502,7 +646,7 @@ public final class LsmStore implements Closeable {
     }
 
     public int memtableSize() {
-        return memtable.size();
+        return active.size();
     }
 
     public int runCount() {
@@ -525,7 +669,7 @@ public final class LsmStore implements Closeable {
     private static final class SyncGroup {
         private final long openedAtNanos = System.nanoTime();
         private final List<PendingWrite> records = new ArrayList<>();
-        private long end;
+        private CommitLog.WalPosition end;
         private boolean closed;
         private boolean applied;
         private boolean forceCounted;
@@ -533,6 +677,163 @@ public final class LsmStore implements Closeable {
     }
 
     private record PendingWrite(int key, Entry entry) {
+    }
+
+    private void startFlusher() {
+        flusher = new Thread(this::runFlusher, "lsm-flush");
+        flusher.setDaemon(true);
+        flusher.start();
+    }
+
+    private void runFlusher() {
+        while (true) {
+            Memtable toFlush;
+            CommitLog.Seal seal;
+            try {
+                synchronized (writeLock) {
+                    while (!closing && !(frozen == null && flushPending)) {
+                        writeLock.wait();
+                    }
+                    if (closing && !(frozen == null && flushPending)) {
+                        return;
+                    }
+                    seal = freezeActiveLocked();
+                    toFlush = frozen;
+                }
+                publishFrozen(toFlush, seal);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (IOException failure) {
+                return;
+            }
+            synchronized (writeLock) {
+                if (closing && !(frozen == null && flushPending)) {
+                    return;
+                }
+            }
+        }
+    }
+
+    private void publishFrozen(Memtable toFlush, CommitLog.Seal seal)
+            throws IOException, InterruptedException {
+        while (true) {
+            awaitFlushGate();
+            synchronized (flushIo) {
+                synchronized (directoryLock()) {
+                    Manifest published = manifest;
+                    IOException failure = null;
+                    try {
+                        writeRun(toFlush.snapshot(), seal, FlushCrashPoint.NEVER);
+                    } catch (IOException e) {
+                        failure = e;
+                    }
+                    if (failure != null && manifest == published) {
+                        continue;
+                    }
+                    finishFrozen(toFlush, seal);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void publishCallerFlush(
+            Memtable toFlush, CommitLog.Seal seal, FlushCrashPoint crashAt) throws IOException {
+        synchronized (directoryLock()) {
+            Manifest published = manifest;
+            RuntimeException crash = null;
+            IOException failure = null;
+            try {
+                writeRun(toFlush.snapshot(), seal, crashAt);
+            } catch (InjectedFlushCrash injected) {
+                crash = injected;
+            } catch (IOException e) {
+                failure = e;
+            }
+            if ((crash != null || failure != null) && manifest == published) {
+                restoreFrozen(toFlush);
+                if (crash != null) {
+                    throw crash;
+                }
+                throw failure;
+            }
+            finishFrozen(toFlush, seal);
+            if (crash != null) {
+                throw crash;
+            }
+            if (failure != null) {
+                throw failure;
+            }
+        }
+    }
+
+    private void finishFrozen(Memtable toFlush, CommitLog.Seal seal) throws IOException {
+        synchronized (writeLock) {
+            try {
+                log.retire(seal);
+            } finally {
+                if (frozen == toFlush) {
+                    frozen = null;
+                    frozenSeal = null;
+                }
+                if (active.size() >= MEMTABLE_RECORD_LIMIT) {
+                    flushPending = true;
+                }
+                writeLock.notifyAll();
+            }
+        }
+    }
+
+    private void restoreFrozen(Memtable toFlush) {
+        synchronized (writeLock) {
+            if (frozen == toFlush) {
+                overlay(toFlush, active);
+                active = toFlush;
+                frozen = null;
+                frozenSeal = null;
+            }
+            writeLock.notifyAll();
+        }
+    }
+
+    private static void overlay(Memtable base, Memtable newer) {
+        for (var record : newer.snapshot().entrySet()) {
+            switch (record.getValue()) {
+                case Entry.Value value -> base.put(record.getKey(), value.value());
+                case Entry.Tombstone ignored -> base.delete(record.getKey());
+            }
+        }
+    }
+
+    private void awaitFrozenCleared() throws IOException {
+        synchronized (writeLock) {
+            while (frozen != null) {
+                try {
+                    writeLock.wait();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("interrupted", interrupted);
+                }
+            }
+        }
+    }
+
+    private void awaitFlushGate() throws InterruptedException {
+        synchronized (flushGate) {
+            if (failNextFlush) {
+                failNextFlush = false;
+                failedFlushCount++;
+                holdFlush = true;
+            }
+            while (holdFlush) {
+                flushGate.wait();
+            }
+        }
+    }
+
+    private Object directoryLock() {
+        return DIRECTORY_LOCKS.computeIfAbsent(directory.toAbsolutePath().normalize(), ignored -> new Object());
     }
 
 }

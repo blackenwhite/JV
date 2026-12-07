@@ -72,4 +72,27 @@ class ManifestTest {
         assertEquals(original.runIdByLevel(), loaded.get().runIdByLevel());
         assertEquals(original.bottomLevel(), loaded.get().bottomLevel());
     }
+
+    // Checks the legacy default floor and that manifest updates and serialization preserve it.
+    @Test
+    void walFloorDefaultsToMinusOneAndSurvivesManifestChanges() {
+        Manifest legacy = Manifest.parse("nextRunId 2\n1 1\n");
+
+        assertEquals(-1L, legacy.walFloor());
+
+        Manifest floored = legacy.withWalFloor(0);
+        assertEquals(0L, floored.walFloor());
+        assertEquals(0L, floored.withRun(2, 2).walFloor());
+        assertEquals(0L, floored.withoutLevel(1).walFloor());
+        assertEquals(0L, Manifest.parse(floored.format()).walFloor());
+    }
+
+    // Checks that the WAL floor cannot move backwards or below the sentinel.
+    @Test
+    void walFloorCannotMoveBackwardsOrBelowMinusOne() {
+        Manifest floorZero = Manifest.empty().withWalFloor(0);
+
+        assertThrows(IllegalArgumentException.class, () -> floorZero.withWalFloor(-1));
+        assertThrows(IllegalArgumentException.class, () -> Manifest.empty().withWalFloor(-2));
+    }
 }

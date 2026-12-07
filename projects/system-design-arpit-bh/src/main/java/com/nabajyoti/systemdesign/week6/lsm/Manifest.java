@@ -25,9 +25,20 @@ public final class Manifest {
     private final long nextRunId;
     private final NavigableMap<Integer, Long> runIdByLevel;
 
+    private static final Pattern WAL_FLOOR = Pattern.compile("walFloor (-?\\d+)");
+
+    private final long walFloor;
+
     public Manifest(long nextRunId, NavigableMap<Integer, Long> runIdByLevel) {
+        this(nextRunId, runIdByLevel, -1);
+    }
+
+    private Manifest(long nextRunId, NavigableMap<Integer, Long> runIdByLevel, long walFloor) {
         if (nextRunId < 1) {
             throw new IllegalArgumentException("nextRunId must be at least 1");
+        }
+        if (walFloor < -1) {
+            throw new IllegalArgumentException("walFloor must be at least -1");
         }
         TreeMap<Integer, Long> copy = new TreeMap<>(runIdByLevel);
         long highestRunId = 0;
@@ -50,6 +61,7 @@ public final class Manifest {
         }
         this.nextRunId = nextRunId;
         this.runIdByLevel = Collections.unmodifiableNavigableMap(copy);
+        this.walFloor = walFloor;
     }
 
     public static Manifest empty() {
@@ -75,21 +87,23 @@ public final class Manifest {
         return runIdByLevel.lastKey();
     }
 
+
     public Manifest withRun(int level, long runId) {
         TreeMap<Integer, Long> next = new TreeMap<>(runIdByLevel);
         next.put(level, runId);
-        return new Manifest(Math.max(nextRunId, runId + 1), next);
+        return new Manifest(Math.max(nextRunId, runId + 1), next, walFloor);
     }
 
     public Manifest withoutLevel(int level) {
         TreeMap<Integer, Long> next = new TreeMap<>(runIdByLevel);
         next.remove(level);
-        return new Manifest(nextRunId, next);
+        return new Manifest(nextRunId, next, walFloor);
     }
 
     public String format() {
         StringBuilder text = new StringBuilder();
         text.append("nextRunId ").append(nextRunId).append('\n');
+        text.append("walFloor ").append(walFloor).append('\n');
         for (var assignment : runIdByLevel.entrySet()) {
             text.append(assignment.getKey()).append(' ').append(assignment.getValue()).append('\n');
         }
@@ -106,10 +120,21 @@ public final class Manifest {
             throw new IllegalArgumentException("missing nextRunId");
         }
         long nextRunId = Long.parseLong(header.group(1));
+        long walFloor = -1;
+        boolean foundWalFloor = false;
         TreeMap<Integer, Long> runIdByLevel = new TreeMap<>();
         for (int i = 1; i < lines.length; i++) {
             String line = lines[i];
             if (line.isEmpty()) {
+                continue;
+            }
+            Matcher floor = WAL_FLOOR.matcher(line);
+            if (floor.matches()) {
+                if (foundWalFloor) {
+                    throw new IllegalArgumentException("duplicate walFloor");
+                }
+                walFloor = Long.parseLong(floor.group(1));
+                foundWalFloor = true;
                 continue;
             }
             Matcher row = LEVEL_RUN.matcher(line);
@@ -123,7 +148,7 @@ public final class Manifest {
             }
             runIdByLevel.put(level, runId);
         }
-        return new Manifest(nextRunId, runIdByLevel);
+        return new Manifest(nextRunId, runIdByLevel, walFloor);
     }
 
     public static void write(Path directory, Manifest manifest) throws IOException {
@@ -164,6 +189,17 @@ public final class Manifest {
             return Optional.empty();
         }
         return Optional.of(Manifest.parse(Files.readString(file)));
+    }
+
+    public long walFloor() {
+        return walFloor;
+    }
+
+    public Manifest withWalFloor(long floor) {
+        if (floor < walFloor) {
+            throw new IllegalArgumentException("walFloor must not decrease");
+        }
+        return new Manifest(nextRunId, runIdByLevel, floor);
     }
 
 }
