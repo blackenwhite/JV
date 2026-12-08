@@ -99,4 +99,65 @@ public final class HlsServer implements AutoCloseable {
 
         return "application/octet-stream";
     }
+
+    public int getBoundPort() {
+        if (server == null) {
+            throw new IllegalStateException("Server has not started");
+        }
+        return server.getAddress().getPort();
+    }
 }
+/*
+ ┌─────────────────────────────────────────────────────────────────┐
+         │ OUTSIDE YOUR JAVA CODE                                          │
+        │                                                                 │
+        │  [ source / test pattern ]                                      │
+        │            │                                                    │
+        │            v                                                    │
+        │  ┌─────────────────────┐                                        │
+        │  │ FFmpeg (Docker)     │  encode + CHUNK into ~N second pieces  │
+        │  │ -f hls -hls_time …  │                                        │
+        │  └─────────┬───────────┘                                        │
+        │            │ writes files                                       │
+        │            v                                                    │
+        │  media/hls-sample/                                              │
+        │    index.m3u8      <- playlist (map of segments + durations)    │
+        │    segment000.ts   <- chunk 1                                   │
+        │    segment001.ts   <- chunk 2  (if any)                         │
+        │    ...                                                          │
+        └────────────┬────────────────────────────────────────────────────┘
+        │
+        │  Path to that folder
+v
+ ┌─────────────────────────────────────────────────────────────────┐
+         │ YOUR EXERCISE (Java)                                            │
+        │                                                                 │
+        │  HlsServerMain                                                  │
+        │       │ starts                                                  │
+        │       v                                                         │
+        │  HlsServer  (com.sun.net.httpserver)                            │
+        │       │                                                         │
+        │       │  GET /index.m3u8   -> read file, MIME, CORS, bytes      │
+        │       │  GET /segment000.ts -> same                             │
+        │       │  bad path / missing     -> 404                          │
+        │       │  non-GET                -> 405                          │
+        │       │                                                         │
+        │  Spock tests drive the same server with a temp media folder     │
+        └────────────┬────────────────────────────────────────────────────┘
+        │
+        │  plain HTTP on localhost
+v
+ ┌─────────────────────────────────────────────────────────────────┐
+         │ OUTSIDE YOUR JAVA CODE                                          │
+        │                                                                 │
+        │  Player (Safari / hls.js in browser / ffplay / VLC)             │
+        │       │                                                         │
+        │       │  1) GET playlist                                        │
+        │       │  2) parse #EXTINF + segment names                       │
+        │       │  3) GET each .ts in order                               │
+        │       │  4) decode + play continuously                          │
+        │                                                                 │
+        │  (prod-shaped extras you are NOT building)                      │
+        │    CDN / S3 origin, multi-bitrate ladders, live playlist refresh│
+        └─────────────────────────────────────────────────────────────────┘
+*/

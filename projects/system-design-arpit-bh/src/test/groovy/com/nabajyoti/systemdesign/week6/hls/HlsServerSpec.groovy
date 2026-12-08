@@ -144,4 +144,34 @@ class HlsServerSpec extends Specification {
             server.close()
         }
     }
+
+
+    // Checks that the CLI entry point starts a server that serves a playlist from a media directory argument.
+    def "createAndStart serves a playlist from the media directory argument"() {
+        given:
+        String playlistBody = "#EXTM3U\n#EXTINF:4.0,\nsegment000.ts\n#EXT-X-ENDLIST\n"
+        Files.writeString(mediaDirectory.resolve("index.m3u8"), playlistBody)
+        boolean started = false
+        HlsServer server = null
+
+        when:
+        server = HlsServerMain.createAndStart([mediaDirectory.toString(), "0"] as String[])
+        started = true
+
+        def response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getBoundPort() + "/index.m3u8"))
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        )
+
+        then:
+        response.statusCode() == 200
+        response.body() == playlistBody
+
+        cleanup:
+        if (started) {
+            server.close()
+        }
+    }
 }

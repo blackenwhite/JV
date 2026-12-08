@@ -20,3 +20,6 @@ target/
 *.audit
 *codebase-map
 **/dsapractice
+
+# Generated HLS sample media (FFmpeg / Docker)
+projects/system-design-arpit-bh/media/
