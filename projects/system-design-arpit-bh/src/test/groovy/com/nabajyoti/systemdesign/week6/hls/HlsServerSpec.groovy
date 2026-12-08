@@ -61,4 +61,87 @@ class HlsServerSpec extends Specification {
             server.close()
         }
     }
+
+    // Checks that a request for a file that is not under the media directory returns 404.
+    def "returns 404 for a missing media file"() {
+        given:
+        def server = new HlsServer(mediaDirectory, 0)
+        boolean started = false
+
+        when:
+        int port = server.start()
+        started = true
+
+        def response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/missing.m3u8"))
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        )
+
+        then:
+        response.statusCode() == 404
+        response.headers().firstValue("Access-Control-Allow-Origin").orElse("") == "*"
+
+        cleanup:
+        if (started) {
+            server.close()
+        }
+    }
+
+    // Checks that a path-traversal URL cannot escape the media directory.
+    def "returns 404 for a path that escapes the media directory"() {
+        given:
+        Files.writeString(mediaDirectory.resolve("index.m3u8"), "#EXTM3U\n#EXT-X-ENDLIST\n")
+        def server = new HlsServer(mediaDirectory, 0)
+        boolean started = false
+
+        when:
+        int port = server.start()
+        started = true
+
+        def response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/../index.m3u8"))
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        )
+
+        then:
+        response.statusCode() == 404
+
+        cleanup:
+        if (started) {
+            server.close()
+        }
+    }
+
+    // Checks that non-GET methods are rejected so only file reads are allowed.
+    def "returns 405 for a non-GET request"() {
+        given:
+        Files.writeString(mediaDirectory.resolve("index.m3u8"), "#EXTM3U\n#EXT-X-ENDLIST\n")
+        def server = new HlsServer(mediaDirectory, 0)
+        boolean started = false
+
+        when:
+        int port = server.start()
+        started = true
+
+        def response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/index.m3u8"))
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()
+        )
+
+        then:
+        response.statusCode() == 405
+        response.headers().firstValue("Allow").orElse("") == "GET"
+        response.headers().firstValue("Access-Control-Allow-Origin").orElse("") == "*"
+
+        cleanup:
+        if (started) {
+            server.close()
+        }
+    }
 }
