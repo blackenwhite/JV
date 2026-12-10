@@ -130,6 +130,41 @@ class UploadServerSpec extends Specification {
         Files.size(uploadDirectory.resolve("upload.bin")) == 0
     }
 
+    // Checks that a short POST body returns 400 and leaves the upload directory empty.
+    def "rejects a short body without storing a file"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        byte[] body = new byte[10]
+        String headers = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\n"
+
+        when:
+        int status = sendShortBody(port, headers, body)
+
+        then:
+        status == 400
+        uploadDirectoryIsEmpty()
+    }
+
+    // Checks that a short POST does not replace an existing upload.bin.
+    def "keeps an existing file when a later upload is short"() {
+        given:
+        byte[] original = "keep-me".getBytes(StandardCharsets.UTF_8)
+        Files.write(uploadDirectory.resolve("upload.bin"), original)
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        byte[] body = new byte[10]
+        String headers = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 1000\r\n\r\n"
+
+        when:
+        int status = sendShortBody(port, headers, body)
+
+        then:
+        status == 400
+        Files.readAllBytes(uploadDirectory.resolve("upload.bin")) == original
+        !Files.exists(uploadDirectory.resolve("upload.bin.partial"))
+    }
+
     private static int sendRaw(int port, String request) {
         return sendRaw(port, request, new byte[0])
     }
@@ -143,6 +178,24 @@ class UploadServerSpec extends Specification {
                 socket.outputStream.write(body)
             }
             socket.outputStream.flush()
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.inputStream, StandardCharsets.US_ASCII)
+            )
+            String statusLine = reader.readLine()
+            return Integer.parseInt(statusLine.split(" ")[1])
+        } finally {
+            socket.close()
+        }
+    }
+
+    private static int sendShortBody(int port, String headers, byte[] body) {
+        Socket socket = new Socket("127.0.0.1", port)
+        socket.setSoTimeout(2000)
+        try {
+            socket.outputStream.write(headers.getBytes(StandardCharsets.US_ASCII))
+            socket.outputStream.write(body)
+            socket.outputStream.flush()
+            socket.shutdownOutput()
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(socket.inputStream, StandardCharsets.US_ASCII)
             )
