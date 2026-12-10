@@ -88,7 +88,12 @@ public class UploadServer implements AutoCloseable{
                 writeStatus(out, 400, "Bad Request", null);
                 return;
             }
-            if (!storeBody(in, request)) {
+            String fileName = storedFileName(request.fileName());
+            if (fileName == null) {
+                writeStatus(out, 400, "Bad Request", null);
+                return;
+            }
+            if (!storeBody(in, request, fileName)) {
                 writeStatus(out, 400, "Bad Request", null);
                 return;
             }
@@ -97,9 +102,9 @@ public class UploadServer implements AutoCloseable{
         }
     }
 
-    private boolean storeBody(InputStream in, ParsedRequest request) throws IOException {
-        Path destination = uploadDirectory.resolve("upload.bin");
-        Path partial = uploadDirectory.resolve("upload.bin.partial");
+    private boolean storeBody(InputStream in, ParsedRequest request, String fileName) throws IOException {
+        Path destination = uploadDirectory.resolve(fileName);
+        Path partial = uploadDirectory.resolve(fileName + ".partial");
         Files.deleteIfExists(partial);
         long remaining = request.contentLength();
         try (OutputStream file = Files.newOutputStream(partial)) {
@@ -117,6 +122,19 @@ public class UploadServer implements AutoCloseable{
         }
         Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING);
         return true;
+    }
+
+    private static String storedFileName(String fileName) {
+        if (fileName == null) {
+            return "upload.bin";
+        }
+        if (fileName.isEmpty() || ".".equals(fileName) || "..".equals(fileName)) {
+            return null;
+        }
+        if (fileName.contains("/") || fileName.contains("\\")) {
+            return null;
+        }
+        return fileName;
     }
 
     private static long writeLimited(OutputStream file, byte[] data, long remaining) throws IOException {

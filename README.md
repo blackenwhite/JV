@@ -50,6 +50,10 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 - [LSM store](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/lsm/). This is a log structured merged tree store with integer keys and integer values. Writers share a commit log force in a short sync group. A write returns only after that force, then a background flush turns a full memtable into a sorted run. When a memtable freezes, the store seals the live WAL and later retires the sealed file after the manifest names the run. Inspired from: [Harvard CS265 System Project](http://daslab.seas.harvard.edu/classes/cs265/project.html)
 - `get` and `range` read the active memtable, the frozen memtable, and the runs from newest to oldest. `delete` stores a tombstone. Crash injection covers the WAL force, flush, and compaction paths. The durability tests check that a returned write survives open without a flush. `week6-lsm/` holds the glossary, the durability ADRs, and the baseline numbers.
 
+## Raw TCP file upload
+
+- [Raw TCP file upload](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/upload/). A loopback TCP server accepts one HTTP POST and writes the body to a file in 8 kibibyte reads. `UploadClient` streams a source file in 8 kibibyte chunks, then a 1 gibibyte run compares SHA-256 hashes of the source and the stored file.
+
 ## Two-phase commit
 
 - [In-memory two-phase commit](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/twoPC/). A coordinator asks two accounts to prepare a transfer. The coordinator records COMMIT or ABORT. The coordinator then tells both accounts that decision.

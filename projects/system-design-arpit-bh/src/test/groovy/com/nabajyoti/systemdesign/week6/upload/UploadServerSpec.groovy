@@ -165,6 +165,59 @@ class UploadServerSpec extends Specification {
         !Files.exists(uploadDirectory.resolve("upload.bin.partial"))
     }
 
+    // Checks that X-Filename report.bin stores the body under that name and returns 201.
+    def "stores the body under a plain X-Filename"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        byte[] body = "named".getBytes(StandardCharsets.UTF_8)
+        String headers = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\nX-Filename: report.bin\r\n\r\n"
+
+        when:
+        int status = sendRaw(port, headers, body)
+
+        then:
+        status == 201
+        Files.readAllBytes(uploadDirectory.resolve("report.bin")) == body
+        !Files.exists(uploadDirectory.resolve("upload.bin"))
+    }
+
+    // Checks that X-Filename values that are not a single plain name return 400 and store no file.
+    def "rejects unsafe X-Filename values without storing a file"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        String headers = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nX-Filename: " + name + "\r\n\r\n"
+
+        when:
+        int status = sendRaw(port, headers)
+
+        then:
+        status == 400
+        uploadDirectoryIsEmpty()
+
+        where:
+        name << ["../x", "a/b", "", "."]
+    }
+
+    // Checks that UploadClient posts a 20000-byte file and the server stores matching bytes.
+    def "client streams a file in one POST"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        byte[] body = new byte[20000]
+        Arrays.fill(body, (byte) 9)
+        Path source = uploadDirectory.resolve("source.bin")
+        Files.write(source, body)
+
+        when:
+        int status = UploadClient.post(source, "127.0.0.1", port)
+
+        then:
+        status == 201
+        Files.readAllBytes(uploadDirectory.resolve("upload.bin")) == body
+    }
+
     private static int sendRaw(int port, String request) {
         return sendRaw(port, request, new byte[0])
     }
