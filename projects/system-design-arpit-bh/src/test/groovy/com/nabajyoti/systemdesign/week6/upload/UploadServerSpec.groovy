@@ -99,11 +99,49 @@ class UploadServerSpec extends Specification {
         uploadDirectoryIsEmpty()
     }
 
+    // Checks that a 20000-byte POST body is stored as upload.bin and returns 201.
+    def "stores a multi-buffer POST body as upload.bin"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+        byte[] body = new byte[20000]
+        Arrays.fill(body, (byte) 7)
+        String headers = "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 20000\r\n\r\n"
+
+        when:
+        int status = sendRaw(port, headers, body)
+
+        then:
+        status == 201
+        Files.readAllBytes(uploadDirectory.resolve("upload.bin")) == body
+    }
+
+    // Checks that a zero-length POST stores an empty upload.bin and returns 201.
+    def "stores an empty POST body as upload.bin"() {
+        given:
+        server = new UploadServer(uploadDirectory, 0)
+        int port = server.start()
+
+        when:
+        int status = sendRaw(port, "POST /upload HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+
+        then:
+        status == 201
+        Files.size(uploadDirectory.resolve("upload.bin")) == 0
+    }
+
     private static int sendRaw(int port, String request) {
+        return sendRaw(port, request, new byte[0])
+    }
+
+    private static int sendRaw(int port, String headers, byte[] body) {
         Socket socket = new Socket("127.0.0.1", port)
         socket.setSoTimeout(2000)
         try {
-            socket.outputStream.write(request.getBytes(StandardCharsets.US_ASCII))
+            socket.outputStream.write(headers.getBytes(StandardCharsets.US_ASCII))
+            if (body.length > 0) {
+                socket.outputStream.write(body)
+            }
             socket.outputStream.flush()
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(socket.inputStream, StandardCharsets.US_ASCII)

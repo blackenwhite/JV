@@ -7,7 +7,9 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -66,15 +68,14 @@ public class UploadServer implements AutoCloseable{
     }
 
     private void handleConnection(Socket client) {
-        try(client) {
+        try (client) {
             InputStream in = client.getInputStream();
             OutputStream out = client.getOutputStream();
             ParsedRequest request = readRequest(in);
-            if(request == null) {
+            if (request == null) {
                 writeStatus(out, 400, "Bad Request", null);
                 return;
             }
-
             if (!"POST".equals(request.method())) {
                 writeStatus(out, 405, "Method Not Allowed", "POST");
                 return;
@@ -87,11 +88,43 @@ public class UploadServer implements AutoCloseable{
                 writeStatus(out, 400, "Bad Request", null);
                 return;
             }
-
-            writeStatus(out, 501, "Not Implemented", null);
+            if (!storeBody(in, request)) {
+                writeStatus(out, 400, "Bad Request", null);
+                return;
+            }
+            writeStatus(out, 201, "Created", null);
         } catch (IOException ignored) {
-
         }
+    }
+
+    private boolean storeBody(InputStream in, ParsedRequest request) throws IOException {
+        Path destination = uploadDirectory.resolve("upload.bin");
+        Path partial = uploadDirectory.resolve("upload.bin.partial");
+        Files.deleteIfExists(partial);
+        long remaining = request.contentLength();
+        try (OutputStream file = Files.newOutputStream(partial)) {
+            remaining -= writeLimited(file, request.leftover(), remaining);
+            byte[] buf = new byte[BUFFER_BYTES];
+            while (remaining > 0) {
+                int n = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+                if (n < 0) {
+                    Files.deleteIfExists(partial);
+                    return false;
+                }
+                file.write(buf, 0, n);
+                remaining -= n;
+            }
+        }
+        Files.move(partial, destination, StandardCopyOption.REPLACE_EXISTING);
+        return true;
+    }
+
+    private static long writeLimited(OutputStream file, byte[] data, long remaining) throws IOException {
+        int n = (int) Math.min(data.length, remaining);
+        if (n > 0) {
+            file.write(data, 0, n);
+        }
+        return n;
     }
 
     private record ParsedRequest(
