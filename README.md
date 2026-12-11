@@ -45,6 +45,11 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 - [Counting Bloom filter](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/bloom/). The filter has a configurable slot count `m` and hash count `k`. The filter hashes with Rabin-Karp double hashing. Each counter is 4 bits and stores a value from 0 to 15. Deleting a key decrements counters. The delete does not add a false negative.
 - Experiments write two comma-separated files. One file is the false positive rate against `m`. The other is the false positive rate against `k`. The experiment compares the measured rate with `(1 - e^(-kn/m))^k`. `technical-details.md` in `week6-bloom/` has the test command and `regenerate.sh` for the graphs.
 
+## Google File System prototype
+
+- [In-memory Google File System](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/gfs/). The master remembers ordered chunk handles and which chunkservers hold each chunk, and chunkservers store the bytes the client reads and writes.
+- Reads cross a chunk boundary into one contiguous array, writes go through one primary so every replica matches, and appends pad the current chunk before starting the next one so each record stays whole.
+
 ## LSM store
 
 - [LSM store](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/lsm/). This is a log structured merged tree store with integer keys and integer values. Writers share a commit log force in a short sync group. A write returns only after that force, then a background flush turns a full memtable into a sorted run. When a memtable freezes, the store seals the live WAL and later retires the sealed file after the manifest names the run. Inspired from: [Harvard CS265 System Project](http://daslab.seas.harvard.edu/classes/cs265/project.html)
