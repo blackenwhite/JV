@@ -55,5 +55,29 @@ int main()
         std::cout << '\n';
     }
 
+    ContactSearchEngine engine(contacts);
+
+    const std::vector<std::string> queries{
+        "caltech",
+        "jobs",
+        "NASA",
+        "physicist"
+    };
+
+    for (const std::string& query : queries) {
+        std::cout << "Query: " << query << '\n';
+
+        const std::vector<SearchResult> results = engine.search_exact(query);
+        for (const SearchResult& result : results) {
+            const Contact& contact = engine.contact_at(result.contact_id);
+            std::cout << "  " << contact.name
+                      << " (score " << result.score << ")\n";
+        }
+    }
+
+    std::cout << "Documents containing 'nasa': "
+              << engine.document_frequency("nasa") << '\n';
+
     return 0;
 }
+
