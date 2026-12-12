@@ -1,0 +1,16 @@
+SearchLogCheck report
+PASS 1 Stored on success
+PASS 2 Same facts
+PASS 3 Blank query
+PASS 4 Text survives JSON
+PASS 5 Client address
+PASS 6 Empty headers stay fields
+PASS 7 Status and latency
+PASS 8 Failed store
+PASS 9 Two searches, two logs
+PASS 10 Mapping first
+PASS 11 Setup can run twice
+PASS 12 Burst count
+PASS 13 Indexes stay apart
+PASS 14 Charts have a query behind them
+OVERALL PASS
