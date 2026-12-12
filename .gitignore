@@ -23,3 +23,25 @@ target/
 
 # Generated HLS sample media (FFmpeg / Docker)
 projects/system-design-arpit-bh/media/
+
+# C/C++ build artifacts
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.out
+*.app/
+
+# Common CMake-generated files and build directories
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+cmake-build-*/
+
+# Project-local executable created by the contacts FTS exercise
+Siii/projects/week7/fts/contacts_search
