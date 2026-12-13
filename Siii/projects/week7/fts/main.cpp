@@ -3,6 +3,23 @@
 #include <iostream>
 #include <vector>
 
+void run_prefix_demo(const ContactSearchEngine& engine) {
+    const std::vector<std::string> prefixes{"raj", "kooth"};
+
+    for (const std::string& prefix : prefixes) {
+        std::cout << "Prefix: " << prefix << '\n';
+
+        const std::vector<SearchResult> results =
+            engine.search_prefix(prefix);
+
+        for (const SearchResult& result : results) {
+            const Contact& contact = engine.contact_at(result.contact_id);
+            std::cout << "  " << contact.name
+                      << " (score " << result.score << ")\n";
+        }
+    }
+}
+
 int main()
 {
     const std::vector<Contact> contacts{
@@ -56,6 +73,8 @@ int main()
     }
 
     ContactSearchEngine engine(contacts);
+
+    run_prefix_demo(engine);
 
     const std::vector<std::string> queries{
         "caltech",

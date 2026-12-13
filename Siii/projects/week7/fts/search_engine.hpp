@@ -98,10 +98,14 @@ public:
             index_field(contact, Field::Phone, contact.phone);
             index_field(contact, Field::Notes, contact.notes);
         }
+
         for (const auto &[term, contact_ids] : term_contacts_)
         {
             doc_freq_[term] = contact_ids.size();
+            vocab_.push_back(term);
         }
+
+        std::sort(vocab_.begin(), vocab_.end());
     }
 
     std::vector<SearchResult> search_exact(const std::string &query) const
@@ -119,6 +123,56 @@ public:
             for (const Posting &posting : postings_it->second)
             {
                 scores[posting.contact_id] += field_weight(posting.field);
+            }
+        }
+
+        std::vector<SearchResult> results;
+        results.reserve(scores.size());
+
+        for (const auto &[contact_id, score] : scores)
+        {
+            results.push_back({contact_id, score});
+        }
+
+        std::sort(results.begin(), results.end(),
+                  [](const SearchResult &left, const SearchResult &right)
+                  {
+                      if (left.score != right.score)
+                      {
+                          return left.score > right.score;
+                      }
+                      return left.contact_id < right.contact_id;
+                  });
+
+        return results;
+    }
+
+    // prefix search
+    std::vector<SearchResult> search_prefix(const std::string &query) const
+    {
+        std::unordered_map<int, double> scores;
+
+        std::vector<SearchResult> ans;
+
+        for (const std::string &prefix : analyze(query))
+        {
+            auto term_it = std::lower_bound(vocab_.begin(), vocab_.end(), prefix);
+
+            while (term_it != vocab_.end() && term_it->starts_with(prefix))
+            {
+                if (*term_it != prefix)
+                {
+                    const auto postings_it = inverted_index_.find(*term_it);
+
+                    if (postings_it != inverted_index_.end())
+                    {
+                        for (const Posting &posting : postings_it->second)
+                        {
+                            scores[posting.contact_id] += field_weight(posting.field) * 0.75;
+                        }
+                    }
+                }
+                ++term_it;
             }
         }
 
@@ -174,4 +228,5 @@ private:
     std::unordered_map<std::string, std::vector<Posting>> inverted_index_;
     std::unordered_map<std::string, std::unordered_set<int>> term_contacts_;
     std::unordered_map<std::string, std::size_t> doc_freq_;
+    std::vector<std::string> vocab_;
 };
