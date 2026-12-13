@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -137,6 +138,82 @@ class ContactSearchEngine {
         trigram_index_[gram].push_back(term);
       }
     }
+  }
+
+  std::optional<std::string> suggest_correction(
+      const std::string& query) const {
+    const std::vector<std::string> query_tokens = analyze(query);
+    if (query_tokens.empty()) {
+      return std::nullopt;
+    }
+
+    std::vector<std::string> corrected_tokens;
+    corrected_tokens.reserve(query_tokens.size());
+    bool changed = false;
+
+    for (const std::string& token : query_tokens) {
+      const auto exact_it =
+          std::lower_bound(vocab_.begin(), vocab_.end(), token);
+
+      if (exact_it != vocab_.end() && *exact_it == token) {
+        corrected_tokens.push_back(token);
+        continue;
+      }
+
+      const int max_distance = token.size() <= 2   ? 0
+                               : token.size() <= 4 ? 1
+                                                   : 2;
+
+      std::string best_candidate;
+      int best_distance = max_distance + 1;
+      std::size_t best_frequency = 0;
+
+      for (const std::string& candidate : vocab_) {
+        const std::size_t longer_length =
+            std::max(token.size(), candidate.size());
+        const std::size_t shorter_length =
+            std::min(token.size(), candidate.size());
+
+        if (longer_length - shorter_length >
+            static_cast<std::size_t>(max_distance)) {
+          continue;
+        }
+
+        const int distance = damerau_levenshtein_distance(token, candidate);
+        if (distance == 0 || distance > max_distance) {
+          continue;
+        }
+
+        const std::size_t frequency = document_frequency(candidate);
+        if (distance < best_distance ||
+            (distance == best_distance && frequency > best_frequency)) {
+          best_candidate = candidate;
+          best_distance = distance;
+          best_frequency = frequency;
+        }
+      }
+
+      if (best_candidate.empty()) {
+        return std::nullopt;
+      }
+
+      corrected_tokens.push_back(best_candidate);
+      changed = true;
+    }
+
+    if (!changed) {
+      return std::nullopt;
+    }
+
+    std::string suggestion;
+    for (const std::string& token : corrected_tokens) {
+      if (!suggestion.empty()) {
+        suggestion.push_back(' ');
+      }
+      suggestion += token;
+    }
+    
+    return suggestion;
   }
 
   std::vector<SearchResult> search_exact(const std::string& query) const {
