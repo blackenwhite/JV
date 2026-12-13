@@ -131,3 +131,7 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 
 - [Multi-threaded TCP servers](Rustom/system-design-arpit-bh/week5/multithreadedtcp). Three small Rust TCP servers answer `ping` with `pong`. The first server handles one connection on one thread. The second server uses one operating system thread per connection. The third server uses one thread and epoll for many connections.
 - The first two servers run with `cargo test` on this Mac. The epoll server needs Linux. That server is compiled and tested in a Linux Docker container.
+
+## C++ projects
+
+- [Full-text search over phone contacts](Siii/projects/week7/fts/). This C++20 prototype searches contacts with exact, prefix, fuzzy, and phonetic matching, plus spell correction. Its unified ranking explains each match and the interactive CLI supports adding contacts.

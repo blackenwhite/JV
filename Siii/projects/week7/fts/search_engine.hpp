@@ -1,9 +1,9 @@
 #pragma once
 
-#pragma once
-
 #include <algorithm>
+#include <functional>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -58,6 +58,13 @@ inline std::vector<std::string> make_trigrams(const std::string& term) {
   return grams;
 }
 
+inline int max_fuzzy_distance(const std::string& token) {
+  if (token.size() <= 2) {
+    return 0;
+  }
+  return token.size() <= 4 ? 1 : 2;
+}
+
 // edit distance
 inline int damerau_levenshtein_distance(const std::string& left,
                                         const std::string& right) {
@@ -95,9 +102,28 @@ struct Posting {
   Field field;
 };
 
+enum class MatchSignal {
+  Exact,
+  Prefix,
+  Phonetic,
+  FuzzyDistance1,
+  FuzzyDistance2
+};
+
+struct MatchExplanation {
+  int contact_id;
+  std::string query_token;
+  std::string matched_term;
+  Field field;
+  MatchSignal signal;
+  int edit_distance;
+  double score;
+};
+
 struct SearchResult {
   int contact_id;
   double score;
+  std::vector<MatchExplanation> matches{};
 };
 
 inline double field_weight(Field field) {
@@ -115,34 +141,67 @@ inline double field_weight(Field field) {
   return 0.0;
 }
 
+inline double signal_weight(MatchSignal signal) {
+  switch (signal) {
+    case MatchSignal::Exact:
+      return 1.0;
+    case MatchSignal::Prefix:
+      return 0.75;
+    case MatchSignal::Phonetic:
+      return 0.5;
+    case MatchSignal::FuzzyDistance1:
+      return 0.4;
+    case MatchSignal::FuzzyDistance2:
+      return 0.2;
+  }
+
+  return 0.0;
+}
+
+inline const char* signal_name(MatchSignal signal) {
+  switch (signal) {
+    case MatchSignal::Exact:
+      return "exact";
+    case MatchSignal::Prefix:
+      return "prefix";
+    case MatchSignal::Phonetic:
+      return "phonetic";
+    case MatchSignal::FuzzyDistance1:
+      return "fuzzy-d1";
+    case MatchSignal::FuzzyDistance2:
+      return "fuzzy-d2";
+  }
+
+  return "unknown";
+}
+
+inline const char* field_name(Field field) {
+  switch (field) {
+    case Field::Name:
+      return "name";
+    case Field::Company:
+      return "company";
+    case Field::Phone:
+      return "phone";
+    case Field::Notes:
+      return "notes";
+  }
+
+  return "unknown";
+}
+
 class ContactSearchEngine {
  public:
   explicit ContactSearchEngine(const std::vector<Contact>& contacts)
       : contacts_(contacts) {
-    for (const Contact& contact : contacts_) {
-      index_field(contact, Field::Name, contact.name);
-      index_field(contact, Field::Company, contact.company);
-      index_field(contact, Field::Phone, contact.phone);
-      index_field(contact, Field::Notes, contact.notes);
-    }
+    rebuild_indexes();
+  }
 
-    for (const auto& [term, contact_ids] : term_contacts_) {
-      doc_freq_[term] = contact_ids.size();
-      vocab_.push_back(term);
-    }
-
-    std::sort(vocab_.begin(), vocab_.end());
-
-    for (const std::string& term : vocab_) {
-      for (const std::string& gram : make_trigrams(term)) {
-        trigram_index_[gram].push_back(term);
-      }
-
-      const std::string key = phonetic_key(term);
-      if (!key.empty()) {
-        phonetic_index_[key].push_back(term);
-      }
-    }
+  int add_contact(Contact contact) {
+    contact.id = next_contact_id();
+    contacts_.push_back(std::move(contact));
+    rebuild_indexes();
+    return contacts_.back().id;
   }
 
   std::optional<std::string> suggest_correction(
@@ -165,9 +224,7 @@ class ContactSearchEngine {
         continue;
       }
 
-      const int max_distance = token.size() <= 2   ? 0
-                               : token.size() <= 4 ? 1
-                                                   : 2;
+      const int max_distance = max_fuzzy_distance(token);
 
       std::string best_candidate;
       int best_distance = max_distance + 1;
@@ -222,80 +279,44 @@ class ContactSearchEngine {
   }
 
   std::vector<SearchResult> search_exact(const std::string& query) const {
-    std::unordered_map<int, double> scores;
-
-    for (const std::string& term : analyze(query)) {
-      const auto postings_it = inverted_index_.find(term);
-      if (postings_it == inverted_index_.end()) {
-        continue;
-      }
-
-      for (const Posting& posting : postings_it->second) {
-        scores[posting.contact_id] += field_weight(posting.field);
-      }
-    }
-
-    std::vector<SearchResult> results;
-    results.reserve(scores.size());
-
-    for (const auto& [contact_id, score] : scores) {
-      results.push_back({contact_id, score});
-    }
-
-    std::sort(results.begin(), results.end(),
-              [](const SearchResult& left, const SearchResult& right) {
-                if (left.score != right.score) {
-                  return left.score > right.score;
-                }
-                return left.contact_id < right.contact_id;
-              });
-
-    return results;
+    return search_matching(query, MatchSignal::Exact);
   }
 
-  // prefix search
+  std::vector<SearchResult> search_ranked(const std::string& query) const {
+    return search_matching(query, std::nullopt);
+  }
+
   std::vector<SearchResult> search_prefix(const std::string& query) const {
-    std::unordered_map<int, double> scores;
-
-    std::vector<SearchResult> ans;
-
-    for (const std::string& prefix : analyze(query)) {
-      auto term_it = std::lower_bound(vocab_.begin(), vocab_.end(), prefix);
-
-      while (term_it != vocab_.end() && term_it->starts_with(prefix)) {
-        if (*term_it != prefix) {
-          const auto postings_it = inverted_index_.find(*term_it);
-
-          if (postings_it != inverted_index_.end()) {
-            for (const Posting& posting : postings_it->second) {
-              scores[posting.contact_id] += field_weight(posting.field) * 0.75;
-            }
-          }
-        }
-        ++term_it;
-      }
-    }
-
-    std::vector<SearchResult> results;
-    results.reserve(scores.size());
-
-    for (const auto& [contact_id, score] : scores) {
-      results.push_back({contact_id, score});
-    }
-
-    std::sort(results.begin(), results.end(),
-              [](const SearchResult& left, const SearchResult& right) {
-                if (left.score != right.score) {
-                  return left.score > right.score;
-                }
-                return left.contact_id < right.contact_id;
-              });
-
-    return results;
+    return search_matching(query, MatchSignal::Prefix);
   }
 
-  // phonetic search
-  inline std::string phonetic_key(const std::string& token) const{
+  std::vector<SearchResult> search_phonetic(const std::string& query) const {
+    return search_matching(query, MatchSignal::Phonetic);
+  }
+
+  const Contact& contact_at(int contact_id) const {
+    const auto contact_it = std::find_if(contacts_.begin(), contacts_.end(),
+                                         [contact_id](const Contact& contact) {
+                                           return contact.id == contact_id;
+                                         });
+    if (contact_it == contacts_.end()) {
+      throw std::out_of_range("Unknown contact id");
+    }
+
+    return *contact_it;
+  }
+
+  std::size_t document_frequency(const std::string& term) const {
+    const auto it = doc_freq_.find(term);
+    return it == doc_freq_.end() ? 0 : it->second;
+  }
+
+  std::vector<SearchResult> search_fuzzy(const std::string& query) const {
+    return search_matching(query, std::nullopt, true);
+  }
+
+ private:
+  std::string phonetic_key(const std::string& token) const {
     std::string key;
     key.reserve(token.size());
 
@@ -324,11 +345,9 @@ class ContactSearchEngine {
 
       const bool is_vowel =
           ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u';
-
       if (is_vowel && !key.empty()) {
         continue;
       }
-
       if (!key.empty() && key.back() == ch) {
         continue;
       }
@@ -339,127 +358,161 @@ class ContactSearchEngine {
     return key;
   }
 
-  std::vector<SearchResult> search_phonetic(const std::string& query) const {
-  std::unordered_map<int, double> scores;
+  struct MatchKey {
+    std::string query_token;
+    int contact_id;
+    Field field;
 
-  for (const std::string& token : analyze(query)) {
-    if (token.size() <= 2) {
-      continue;
+    bool operator==(const MatchKey&) const = default;
+  };
+
+  struct MatchKeyHash {
+    std::size_t operator()(const MatchKey& key) const noexcept {
+      std::size_t seed = std::hash<std::string>{}(key.query_token);
+      seed ^= std::hash<int>{}(key.contact_id) + 0x9e3779b9 + (seed << 6) +
+              (seed >> 2);
+      seed ^= std::hash<int>{}(static_cast<int>(key.field)) + 0x9e3779b9 +
+              (seed << 6) + (seed >> 2);
+      return seed;
     }
+  };
 
-    const std::string key = phonetic_key(token);
-    const auto terms_it = phonetic_index_.find(key);
-    if (terms_it == phonetic_index_.end()) {
-      continue;
-    }
+  std::vector<SearchResult> search_matching(
+      const std::string& query, std::optional<MatchSignal> signal_filter,
+      bool fuzzy_only = false) const {
+    std::unordered_map<MatchKey, MatchExplanation, MatchKeyHash> best_matches;
 
-    for (const std::string& term : terms_it->second) {
-      if (term == token) {
-        continue;
+    const auto accepts_signal = [&signal_filter](MatchSignal signal) {
+      return !signal_filter.has_value() || *signal_filter == signal;
+    };
+
+    const auto consider_term = [&](const std::string& token,
+                                   const std::string& term, MatchSignal signal,
+                                   int edit_distance) {
+      if (!accepts_signal(signal)) {
+        return;
       }
 
       const auto postings_it = inverted_index_.find(term);
       if (postings_it == inverted_index_.end()) {
-        continue;
+        return;
       }
 
       for (const Posting& posting : postings_it->second) {
-        scores[posting.contact_id] += field_weight(posting.field) * 0.3;
+        MatchExplanation match{
+            posting.contact_id,
+            token,
+            term,
+            posting.field,
+            signal,
+            edit_distance,
+            field_weight(posting.field) * signal_weight(signal)};
+        const MatchKey key{token, posting.contact_id, posting.field};
+        const auto existing = best_matches.find(key);
+        if (existing == best_matches.end() ||
+            match.score > existing->second.score) {
+          best_matches.insert_or_assign(key, std::move(match));
+        }
       }
-    }
-  }
-
-  std::vector<SearchResult> results;
-  results.reserve(scores.size());
-
-  for (const auto& [contact_id, score] : scores) {
-    results.push_back({contact_id, score});
-  }
-
-  std::sort(results.begin(), results.end(),
-            [](const SearchResult& left, const SearchResult& right) {
-              if (left.score != right.score) {
-                return left.score > right.score;
-              }
-              return left.contact_id < right.contact_id;
-            });
-
-  return results;
-}
-
-  const Contact& contact_at(int contact_id) const {
-    return contacts_.at(static_cast<std::size_t>(contact_id));
-  }
-
-  std::size_t document_frequency(const std::string& term) const {
-    const auto it = doc_freq_.find(term);
-    return it == doc_freq_.end() ? 0 : it->second;
-  }
-
-  // fuzzy search
-  std::vector<SearchResult> search_fuzzy(const std::string& query) const {
-    std::unordered_map<int, double> scores;
+    };
 
     for (const std::string& token : analyze(query)) {
-      const int max_distance = token.size() <= 2   ? 0
-                               : token.size() <= 4 ? 1
-                                                   : 2;
+      if (!fuzzy_only && accepts_signal(MatchSignal::Exact) &&
+          inverted_index_.contains(token)) {
+        consider_term(token, token, MatchSignal::Exact, 0);
+      }
 
-      if (max_distance == 0) {
+      if (!fuzzy_only && accepts_signal(MatchSignal::Prefix)) {
+        auto term_it = std::lower_bound(vocab_.begin(), vocab_.end(), token);
+        while (term_it != vocab_.end() && term_it->starts_with(token)) {
+          if (*term_it != token) {
+            consider_term(token, *term_it, MatchSignal::Prefix, 0);
+          }
+          ++term_it;
+        }
+      }
+
+      if (!fuzzy_only && token.size() > 2 &&
+          accepts_signal(MatchSignal::Phonetic)) {
+        const auto phonetic_it = phonetic_index_.find(phonetic_key(token));
+        if (phonetic_it != phonetic_index_.end()) {
+          for (const std::string& term : phonetic_it->second) {
+            if (term != token) {
+              consider_term(token, term, MatchSignal::Phonetic, 0);
+            }
+          }
+        }
+      }
+
+      const int max_distance = max_fuzzy_distance(token);
+      const bool wants_fuzzy = fuzzy_only || !signal_filter.has_value() ||
+                               *signal_filter == MatchSignal::FuzzyDistance1 ||
+                               *signal_filter == MatchSignal::FuzzyDistance2;
+      if (!wants_fuzzy || max_distance == 0) {
         continue;
       }
 
-      std::unordered_map<std::string, int> overlap_counts;
+      std::unordered_set<std::string> candidates;
       for (const std::string& gram : make_trigrams(token)) {
         const auto gram_it = trigram_index_.find(gram);
-        if (gram_it == trigram_index_.end()) {
-          continue;
-        }
-
-        for (const std::string& candidate : gram_it->second) {
-          ++overlap_counts[candidate];
+        if (gram_it != trigram_index_.end()) {
+          candidates.insert(gram_it->second.begin(), gram_it->second.end());
         }
       }
 
-      const int minimum_overlap = 1;
-      for (const auto& [candidate, overlap] : overlap_counts) {
+      for (const std::string& candidate : candidates) {
+        if (candidate == token) {
+          continue;
+        }
+
         const std::size_t longer_length =
             std::max(token.size(), candidate.size());
         const std::size_t shorter_length =
             std::min(token.size(), candidate.size());
-
         if (longer_length - shorter_length >
             static_cast<std::size_t>(max_distance)) {
           continue;
         }
 
-        if (overlap < minimum_overlap || candidate == token) {
-          continue;
-        }
-
         const int distance = damerau_levenshtein_distance(token, candidate);
-        if (distance == 0 || distance > max_distance) {
-          continue;
-        }
-
-        const auto postings_it = inverted_index_.find(candidate);
-        if (postings_it == inverted_index_.end()) {
-          continue;
-        }
-
-        const double signal_weight = distance == 1 ? 0.4 : 0.2;
-        for (const Posting& posting : postings_it->second) {
-          scores[posting.contact_id] +=
-              field_weight(posting.field) * signal_weight;
+        if (distance == 1) {
+          consider_term(token, candidate, MatchSignal::FuzzyDistance1, 1);
+        } else if (distance == 2 && max_distance >= 2) {
+          consider_term(token, candidate, MatchSignal::FuzzyDistance2, 2);
         }
       }
     }
 
-    std::vector<SearchResult> results;
-    results.reserve(scores.size());
+    std::unordered_map<int, SearchResult> results_by_contact;
+    for (const auto& [key, match] : best_matches) {
+      (void)key;
+      auto [result_it, inserted] = results_by_contact.try_emplace(
+          match.contact_id, SearchResult{match.contact_id, 0.0, {}});
+      (void)inserted;
+      result_it->second.score += match.score;
+      result_it->second.matches.push_back(match);
+    }
 
-    for (const auto& [contact_id, score] : scores) {
-      results.push_back({contact_id, score});
+    std::vector<SearchResult> results;
+    results.reserve(results_by_contact.size());
+    for (auto& [contact_id, result] : results_by_contact) {
+      (void)contact_id;
+      std::sort(
+          result.matches.begin(), result.matches.end(),
+          [](const MatchExplanation& left, const MatchExplanation& right) {
+            if (left.query_token != right.query_token) {
+              return left.query_token < right.query_token;
+            }
+            if (left.field != right.field) {
+              return static_cast<int>(left.field) <
+                     static_cast<int>(right.field);
+            }
+            if (left.signal != right.signal) {
+              return signal_weight(left.signal) > signal_weight(right.signal);
+            }
+            return left.matched_term < right.matched_term;
+          });
+      results.push_back(std::move(result));
     }
 
     std::sort(results.begin(), results.end(),
@@ -469,11 +522,52 @@ class ContactSearchEngine {
                 }
                 return left.contact_id < right.contact_id;
               });
-
     return results;
   }
 
- private:
+  void rebuild_indexes() {
+    inverted_index_.clear();
+    term_contacts_.clear();
+    doc_freq_.clear();
+    vocab_.clear();
+    trigram_index_.clear();
+    phonetic_index_.clear();
+
+    for (const Contact& contact : contacts_) {
+      index_field(contact, Field::Name, contact.name);
+      index_field(contact, Field::Company, contact.company);
+      index_field(contact, Field::Phone, contact.phone);
+      index_field(contact, Field::Notes, contact.notes);
+    }
+
+    for (const auto& [term, contact_ids] : term_contacts_) {
+      doc_freq_[term] = contact_ids.size();
+      vocab_.push_back(term);
+    }
+
+    std::sort(vocab_.begin(), vocab_.end());
+    for (const std::string& term : vocab_) {
+      for (const std::string& gram : make_trigrams(term)) {
+        trigram_index_[gram].push_back(term);
+      }
+
+      const std::string key = phonetic_key(term);
+      if (!key.empty()) {
+        phonetic_index_[key].push_back(term);
+      }
+    }
+  }
+
+  int next_contact_id() const {
+    int next_id = 0;
+    for (const Contact& contact : contacts_) {
+      if (contact.id >= next_id) {
+        next_id = contact.id + 1;
+      }
+    }
+    return next_id;
+  }
+
   void index_field(const Contact& contact, Field field,
                    const std::string& text) {
     std::unordered_set<std::string> unique_terms;
@@ -486,7 +580,7 @@ class ContactSearchEngine {
     }
   }
 
-  const std::vector<Contact>& contacts_;
+  std::vector<Contact> contacts_;
   std::unordered_map<std::string, std::vector<Posting>> inverted_index_;
   std::unordered_map<std::string, std::unordered_set<int>> term_contacts_;
   std::unordered_map<std::string, std::size_t> doc_freq_;
