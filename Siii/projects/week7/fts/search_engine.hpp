@@ -137,6 +137,11 @@ class ContactSearchEngine {
       for (const std::string& gram : make_trigrams(term)) {
         trigram_index_[gram].push_back(term);
       }
+
+      const std::string key = phonetic_key(term);
+      if (!key.empty()) {
+        phonetic_index_[key].push_back(term);
+      }
     }
   }
 
@@ -212,7 +217,7 @@ class ContactSearchEngine {
       }
       suggestion += token;
     }
-    
+
     return suggestion;
   }
 
@@ -288,6 +293,99 @@ class ContactSearchEngine {
 
     return results;
   }
+
+  // phonetic search
+  inline std::string phonetic_key(const std::string& token) const{
+    std::string key;
+    key.reserve(token.size());
+
+    for (std::size_t i = 0; i < token.size(); ++i) {
+      char ch = token[i];
+
+      if (i == 0 && ch == 'k' && i + 1 < token.size() && token[i + 1] == 'n') {
+        continue;
+      }
+
+      if (ch == 'p' && i + 1 < token.size() && token[i + 1] == 'h') {
+        ch = 'f';
+        ++i;
+      } else if (ch == 'c' && i + 1 < token.size() && token[i + 1] == 'k') {
+        ch = 'k';
+        ++i;
+      } else if (ch == 'c' && i + 1 < token.size() &&
+                 (token[i + 1] == 'e' || token[i + 1] == 'i' ||
+                  token[i + 1] == 'y')) {
+        ch = 's';
+      } else if (ch == 'c') {
+        ch = 'k';
+      } else if (ch == 'v') {
+        ch = 'f';
+      }
+
+      const bool is_vowel =
+          ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u';
+
+      if (is_vowel && !key.empty()) {
+        continue;
+      }
+
+      if (!key.empty() && key.back() == ch) {
+        continue;
+      }
+
+      key.push_back(ch);
+    }
+
+    return key;
+  }
+
+  std::vector<SearchResult> search_phonetic(const std::string& query) const {
+  std::unordered_map<int, double> scores;
+
+  for (const std::string& token : analyze(query)) {
+    if (token.size() <= 2) {
+      continue;
+    }
+
+    const std::string key = phonetic_key(token);
+    const auto terms_it = phonetic_index_.find(key);
+    if (terms_it == phonetic_index_.end()) {
+      continue;
+    }
+
+    for (const std::string& term : terms_it->second) {
+      if (term == token) {
+        continue;
+      }
+
+      const auto postings_it = inverted_index_.find(term);
+      if (postings_it == inverted_index_.end()) {
+        continue;
+      }
+
+      for (const Posting& posting : postings_it->second) {
+        scores[posting.contact_id] += field_weight(posting.field) * 0.3;
+      }
+    }
+  }
+
+  std::vector<SearchResult> results;
+  results.reserve(scores.size());
+
+  for (const auto& [contact_id, score] : scores) {
+    results.push_back({contact_id, score});
+  }
+
+  std::sort(results.begin(), results.end(),
+            [](const SearchResult& left, const SearchResult& right) {
+              if (left.score != right.score) {
+                return left.score > right.score;
+              }
+              return left.contact_id < right.contact_id;
+            });
+
+  return results;
+}
 
   const Contact& contact_at(int contact_id) const {
     return contacts_.at(static_cast<std::size_t>(contact_id));
@@ -394,4 +492,5 @@ class ContactSearchEngine {
   std::unordered_map<std::string, std::size_t> doc_freq_;
   std::vector<std::string> vocab_;
   std::unordered_map<std::string, std::vector<std::string>> trigram_index_;
+  std::unordered_map<std::string, std::vector<std::string>> phonetic_index_;
 };
