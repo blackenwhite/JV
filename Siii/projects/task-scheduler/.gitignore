@@ -1,0 +1,8 @@
+# clangd / editor cache
+.cache/
+
+# local CMake build output (already ignored at repo root, repeated for clarity)
+build/
+
+# CMake export output (already ignored at repo root)
+compile_commands.json
