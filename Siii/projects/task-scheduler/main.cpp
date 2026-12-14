@@ -1,23 +1,29 @@
-#include "task.hpp"
-
 #include <chrono>
 #include <iostream>
 
+#include "scheduler.hpp"
+
 int main() {
-    using namespace sched;
+  using namespace sched;
+  using namespace std::chrono;
 
-    auto now = Clock::now();
+  const TimePoint base{};
+  Scheduler s;
 
-    Task a = make_immediate("hello", {});
-    a.id = 1;
+  Task now_task = make_immediate("print-now", {});
+  now_task.id = 1;
+  Task later = make_fixed("print-later", {}, base + seconds(5));
+  later.id = 2;
 
-    Task b = make_fixed("backup", {}, now + std::chrono::seconds(5));
-    b.id = 2;
+  s.add(now_task, base);
+  s.add(later, base);
 
-    Task c = make_cron("heartbeat", {}, "*/5 * * * *");
-    c.id = 3;
+  auto print = [](const Task& t) {
+    std::cout << "running " << describe(t) << '\n';
+  };
 
-    for (const Task& t : {a, b, c}) {
-        std::cout << describe(t) << " valid=" << (valid(t) ? "yes" : "no") << '\n';
-    }
+  std::cout << "at base: " << s.run_due(base, print) << " job(s)\n";
+  std::cout << "just before due: " << s.run_due(base + seconds(4), print)
+            << " job(s)\n";
+  std::cout << "at due: " << s.run_due(base + seconds(5), print) << " job(s)\n";
 }
