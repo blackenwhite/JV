@@ -102,17 +102,21 @@ int main() {
     });
   }
 
-  // Checks that a cron task runs once and is re-armed for the next minute.
+  // Checks that a cron task waits for the next wall-clock minute, then runs once
+  // and is re-armed for the following minute.
   {
     Scheduler s;
     Task t = make_cron("tick", {}, "* * * * *");
     t.id = 5;
     CHECK(s.add(t, base));
     int ran = 0;
-    CHECK(s.run_due(base, [&](const Task&) { ++ran; }) == 1);
+    CHECK(s.run_due(base, [&](const Task&) { ++ran; }) == 0);
+    CHECK(ran == 0);
+    CHECK(s.pending() == 1);
+    CHECK(s.run_due(base + seconds(60), [&](const Task&) { ++ran; }) == 1);
     CHECK(ran == 1);
     CHECK(s.pending() == 1);
-    CHECK(s.run_due(base + seconds(61), [&](const Task&) { ++ran; }) == 1);
+    CHECK(s.run_due(base + seconds(121), [&](const Task&) { ++ran; }) == 1);
     CHECK(ran == 2);
     CHECK(s.pending() == 1);
   }

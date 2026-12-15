@@ -4,6 +4,8 @@
 #include <sstream>
 #include <string>
 
+#include "clock_bridge.hpp"
+
 namespace sched {
 namespace {
 
@@ -16,7 +18,8 @@ bool parse_int(const std::string& s, int& out) {
   return true;
 }
 
-bool apply_part(const std::string& part, int lo, int hi, std::array<bool, 60>& bits) {
+bool apply_part(const std::string& part, int lo, int hi,
+                std::array<bool, 60>& bits) {
   std::string range = part;
   int step = 1;
   auto slash = part.find('/');
@@ -46,23 +49,19 @@ bool apply_part(const std::string& part, int lo, int hi, std::array<bool, 60>& b
   return true;
 }
 
-bool apply_field(const std::string& token, int lo, int hi, std::array<bool, 60>& bits) {
+bool apply_field(const std::string& token, int lo, int hi,
+                 std::array<bool, 60>& bits) {
   if (token.empty()) return false;
   std::size_t start = 0;
   while (true) {
     auto comma = token.find(',', start);
-    std::string part = token.substr(start, comma == std::string::npos ? comma : comma - start);
+    std::string part =
+        token.substr(start, comma == std::string::npos ? comma : comma - start);
     if (!apply_part(part, lo, hi, bits)) return false;
     if (comma == std::string::npos) break;
     start = comma + 1;
   }
   return true;
-}
-
-std::chrono::system_clock::time_point wall_of(TimePoint now) {
-  using namespace std::chrono;
-  auto offset = duration_cast<system_clock::duration>(now - Clock::now());
-  return system_clock::now() + offset;
 }
 
 }  // namespace
@@ -88,8 +87,8 @@ bool parse_cron(const std::string& expression, CronFields& out) {
   return true;
 }
 
-std::optional<std::chrono::system_clock::time_point>
-next_cron_after(const CronFields& f, std::chrono::system_clock::time_point after) {
+std::optional<std::chrono::system_clock::time_point> next_cron_after(
+    const CronFields& f, std::chrono::system_clock::time_point after) {
   using namespace std::chrono;
 
   auto minute = floor<minutes>(after);
@@ -127,7 +126,8 @@ next_cron_after(const CronFields& f, std::chrono::system_clock::time_point after
   return std::nullopt;
 }
 
-std::optional<Duration> cron_delay(const std::string& expression, TimePoint now) {
+std::optional<Duration> cron_delay(const std::string& expression,
+                                   TimePoint now) {
   CronFields f;
   if (!parse_cron(expression, f)) return std::nullopt;
 

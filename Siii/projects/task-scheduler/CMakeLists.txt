@@ -5,7 +5,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(scheduler task.cpp scheduler.cpp cron.cpp executor.cpp)
+add_library(scheduler
+  task.cpp scheduler.cpp cron.cpp clock_bridge.cpp
+  executor.cpp job_source.cpp job_puller.cpp)
 target_include_directories(scheduler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(scheduler_demo main.cpp)
@@ -27,3 +29,19 @@ add_test(NAME cron_schedule COMMAND test_cron)
 add_executable(test_executor test_executor.cpp)
 target_link_libraries(test_executor PRIVATE scheduler)
 add_test(NAME executor_behavior COMMAND test_executor)
+
+add_executable(test_job_source test_job_source.cpp)
+target_link_libraries(test_job_source PRIVATE scheduler)
+add_test(NAME job_puller COMMAND test_job_source)
+
+option(SCHED_WITH_POSTGRES "Build the Postgres-backed job source" OFF)
+if(SCHED_WITH_POSTGRES)
+  find_package(PostgreSQL REQUIRED)
+  target_sources(scheduler PRIVATE postgres_job_source.cpp)
+  target_link_libraries(scheduler PUBLIC PostgreSQL::PostgreSQL)
+  target_compile_definitions(scheduler PUBLIC SCHED_HAS_POSTGRES=1)
+
+  add_executable(test_postgres_source test_postgres_source.cpp)
+  target_link_libraries(test_postgres_source PRIVATE scheduler)
+  add_test(NAME postgres_job_source COMMAND test_postgres_source)
+endif()
