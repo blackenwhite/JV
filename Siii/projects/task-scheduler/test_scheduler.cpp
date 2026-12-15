@@ -62,16 +62,16 @@ int main() {
     CHECK(s.pending() == 0);
   }
 
-  // Checks that add rejects invalid tasks and cron tasks until cron support
-  // exists.
+  // Checks that an invalid task is rejected while a valid cron task is
+  // accepted.
   {
     Scheduler s;
     Task bad = make_fixed("bad", {}, base);
     bad.payload.name.clear();
     CHECK(!s.add(bad, base));
     Task cron = make_cron("tick", {}, "* * * * *");
-    CHECK(!s.add(cron, base));
-    CHECK(s.pending() == 0);
+    CHECK(s.add(cron, base));
+    CHECK(s.pending() == 1);
   }
 
   // Checks that due tasks are delivered in due-time order, earliest first.
@@ -100,6 +100,29 @@ int main() {
       CHECK(x.payload.data.size() == 2);
       CHECK(x.payload.data[0] == std::byte{9});
     });
+  }
+
+  // Checks that a cron task runs once and is re-armed for the next minute.
+  {
+    Scheduler s;
+    Task t = make_cron("tick", {}, "* * * * *");
+    t.id = 5;
+    CHECK(s.add(t, base));
+    int ran = 0;
+    CHECK(s.run_due(base, [&](const Task&) { ++ran; }) == 1);
+    CHECK(ran == 1);
+    CHECK(s.pending() == 1);
+    CHECK(s.run_due(base + seconds(61), [&](const Task&) { ++ran; }) == 1);
+    CHECK(ran == 2);
+    CHECK(s.pending() == 1);
+  }
+
+  // Checks that a cron task with an invalid expression is rejected by add.
+  {
+    Scheduler s;
+    Task t = make_cron("bad", {}, "not a cron");
+    CHECK(!s.add(t, base));
+    CHECK(s.pending() == 0);
   }
 
   if (failures != 0) {

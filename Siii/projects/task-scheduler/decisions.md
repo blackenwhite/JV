@@ -38,3 +38,40 @@ code does not change between them.
   for the Postgres source require a running database and are kept separate.
 - Requires a Postgres client dependency (e.g. libpq or a header-only client)
   and a schema for the jobs table, to be defined in Step 5.
+
+## Bridging steady time to wall time (`wall_of`) — 2026-12-15
+
+- **Date:** 2026-12-15
+- **Status:** Fixed
+- **Scope:** `Siii/projects/task-scheduler/cron.cpp`
+
+### Context
+
+Cron is calendar-based, but the scheduler runs on `steady_clock` so tests stay
+monotonic. `wall_of(now)` maps an injected `steady_clock` time onto
+`system_clock` so the cron search can run against real calendar dates.
+
+### Problem
+
+`std::chrono::system_clock::now() + (now - Clock::now())` failed to compile on
+macOS. There, `system_clock::duration` is microseconds and
+`steady_clock::duration` is nanoseconds. The sum produced a nanosecond
+`system_clock::time_point`, which cannot implicitly narrow back to the
+microsecond `system_clock::time_point` the function returns.
+
+### Decision
+
+Convert the steady offset into the system clock's own duration explicitly:
+
+```cpp
+std::chrono::system_clock::time_point wall_of(TimePoint now) {
+  using namespace std::chrono;
+  auto offset = duration_cast<system_clock::duration>(now - Clock::now());
+  return system_clock::now() + offset;
+}
+```
+
+### Consequences
+
+- Clock units line up exactly, so the function compiles on macOS and Linux.
+- The conversion is explicit, recording that the precision change is intended.
