@@ -105,7 +105,7 @@ the scheduler or the puller.
 ## Postgres is the source of truth (realignment) — 2026-12-15
 
 - **Date:** 2026-12-15
-- **Status:** Accepted; not yet typed. Next teaching steps are R1, R2, R3.
+- **Status:** Accepted. R1 and R2 done. Next teaching step is R3.
 - **Scope:** `Siii/projects/task-scheduler` (production path after Step 6)
 
 ### Context
@@ -148,15 +148,19 @@ Postgres was optional.
 
 ### Consequences
 
-- R1. Put `enqueue` on `JobSource`. Add `submit`. Demo and Postgres tests
-  create jobs only through `submit`. Done when a row exists in Postgres after
-  `submit`, and `pull_due` still sees it after a process restart.
-- R2. Point the worker and `main` at `PostgresJobSource`. Optional: claimed
-  jobs may enter the in-memory scheduler queue. Done when killing and
-  restarting the demo still pulls pending jobs from the table.
-- R3. Redo Step 7 economics with Postgres as the source. Formula tests may
-  still use known durations. At least one Postgres test must show that
-  samples came from a Postgres-backed `run_once`.
+- R1. Done. `enqueue` is on `JobSource`. `Intake::submit` is the product
+  write. Same-process proof: `pg-submit` (test) and `postgres-job` (demo)
+  landed in `jobs` and were pulled, then acked to `done`. Restart was
+  deferred to R2, not unfinished R1 typing.
+- R2. Done. `scheduler_demo submit-pending` then a new process
+  `pull-pending` claimed the same row from Postgres. Live proof 2026-12-15:
+  `id=10`, `name=restart-job`, retries 4, payload `0a`; `SELECT` showed
+  `pending` after process 1 exited, `running` after process 2 `pull_due`.
+  Default no-arg demo stays in-memory (recover/doomed/memory). Optional
+  leftover: `JobPuller` on Postgres, claimed jobs on the `Scheduler` queue.
+- R3. Not started. Redo Step 7 economics with Postgres as the source.
+  Formula tests may still use known durations. At least one Postgres test
+  must show that samples came from a Postgres-backed `run_once`.
 - Steps 8–10 (SLA, rebalance, autoscaling) use this Postgres worker, not
   `InMemoryJobSource`.
 - In-memory puller and retry tests stay. They do not need Docker.
@@ -164,6 +168,31 @@ Postgres was optional.
   equivalent) for Postgres and a `SCHED_PG_DSN` that points at that
   container.
 
+
+## Job puller should be as fault tolerant as possible — 2026-12-15
+
+- **Status:** Accepted intent. Not implemented in R3.
+- **Scope:** `JobPuller` and the Postgres claim/lease path.
+
+### Decision
+
+Make the job puller as fault tolerant as the exercise allows. Today it only
+retries when `execute` returns failure (backoff, release, dead-letter, claim
+tokens). It does not recover a crash after claim and before ack, except
+whatever the Postgres lease already does.
+
+Later work should cover process death while `running`, failed ack after a
+successful execute, and reclaim without double-work where we can. Out of R3:
+SLA, rebalance, autoscaling.
+
+## results for unit economics after step7, r3:
+- R3. Done. 2026-12-15: `scheduler_demo economics` submitted jobs 16–20
+  (`econ-job`), `JobPuller::run_once` pulled 5 / ok 5, printed
+  `units=5 wall_us=20331 mean_us=2456 p50_us=2511 p99_us=2512
+  units_per_second=245.926`. `SELECT` showed those five rows `done`,
+  payload `0b`. Throughput is sequential 2 ms simulated sleep plus
+  Postgres claim/ack, not task CPU. Formula `unit_economics` and a
+  green `ctest` are not this proof.
 
 ---
 handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 
