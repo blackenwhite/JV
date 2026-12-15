@@ -75,3 +75,29 @@ std::chrono::system_clock::time_point wall_of(TimePoint now) {
 
 - Clock units line up exactly, so the function compiles on macOS and Linux.
 - The conversion is explicit, recording that the precision change is intended.
+
+## Execution is simulated work, not real processes — 2026-12-15
+
+- **Date:** 2026-12-15
+- **Status:** Accepted
+- **Scope:** `Siii/projects/task-scheduler` (Step 4 executor and all later steps)
+
+### Context
+
+The exercise teaches scheduling, pulling, fault tolerance, economics, alerts,
+and rebalance. Actually running a task is not the learning target.
+
+### Decision
+
+The executor will simulate work by sleeping for a short random duration. No
+child processes, containers, or Docker. It sits behind an `Executor` interface
+so a real implementation can replace the simulated one later without changing
+the scheduler or the puller.
+
+### Consequences
+
+- Step 4 builds an in-process `SimulatedExecutor` with a seeded random delay.
+- Tests use a zero-delay or recording executor so they stay fast and deterministic.
+- Step 7 measures the simulated executor: throughput and latency reflect the
+  sleep distribution, not real computation.
+- Steps 5–10 depend on the `Executor` interface only.
