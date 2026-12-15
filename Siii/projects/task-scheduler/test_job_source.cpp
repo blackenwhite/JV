@@ -49,8 +49,8 @@ int main() {
     early.id = 1;
     Task late = make_immediate("late", {});
     late.id = 2;
-    src.add(early, base + seconds(10));
-    src.add(late, base + seconds(20));
+    CHECK(src.enqueue(early, base + seconds(10)).has_value());
+    CHECK(src.enqueue(late, base + seconds(20)).has_value());
     CHECK(!src.pull_due(base).has_value());
     auto claim = src.pull_due(base + seconds(10));
     CHECK(claim.has_value());
@@ -63,7 +63,7 @@ int main() {
     InMemoryJobSource src;
     Task t = make_immediate("once", {});
     t.id = 3;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto first = src.pull_due(base);
     CHECK(first.has_value());
     CHECK(!src.pull_due(base).has_value());
@@ -76,7 +76,7 @@ int main() {
     InMemoryJobSource src;
     Task t = make_immediate("done", {});
     t.id = 4;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto claim = src.pull_due(base);
     CHECK(claim.has_value());
     CHECK(src.ack(*claim));
@@ -89,7 +89,7 @@ int main() {
     InMemoryJobSource src;
     Task t = make_immediate("retry", {});
     t.id = 5;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto first = src.pull_due(base);
     CHECK(first.has_value());
     CHECK(src.release(*first, base));
@@ -109,7 +109,7 @@ int main() {
     for (std::uint64_t id : {1u, 2u, 3u}) {
       Task t = make_immediate("job", {});
       t.id = id;
-      src.add(t, base);
+      CHECK(src.enqueue(t, base).has_value());
     }
     auto batch = puller.run_once(base, 2);
     CHECK(batch.pulled == 2);
@@ -126,7 +126,7 @@ int main() {
     Task t = make_immediate("fail", {});
     t.id = 9;
     t.retries = 1;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto batch = puller.run_once(base, 1);
     CHECK(batch.failed == 1);
     CHECK(batch.released == 1);

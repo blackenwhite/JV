@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "clock_bridge.hpp"
 
@@ -31,6 +32,22 @@ std::atomic<std::uint64_t> token_seq{1};
 
 bool command_ok(PGresult* r) {
   return r != nullptr && PQresultStatus(r) == PGRES_COMMAND_OK;
+}
+
+bool tuples_ok(PGresult* r) {
+  return r != nullptr && PQresultStatus(r) == PGRES_TUPLES_OK;
+}
+
+std::vector<std::byte> payload_from_bytea(const char* text) {
+  if (!text) return {};
+  size_t n = 0;
+  unsigned char* raw =
+      PQunescapeBytea(reinterpret_cast<const unsigned char*>(text), &n);
+  if (!raw) return {};
+  std::vector<std::byte> out(n);
+  for (size_t i = 0; i < n; ++i) out[i] = static_cast<std::byte>(raw[i]);
+  PQfreemem(raw);
+  return out;
 }
 
 }  // namespace
@@ -75,14 +92,15 @@ bool PostgresJobSource::clear() {
   return ok;
 }
 
-bool PostgresJobSource::enqueue(const Task& task, TimePoint at) {
+std::optional<std::uint64_t> PostgresJobSource::enqueue(const Task& task,
+                                                        TimePoint due) {
   ensure_connection();
-  if (!healthy()) return false;
+  if (!healthy()) return std::nullopt;
 
   const char* kind = task.kind == TaskKind::Immediate   ? "immediate"
                      : task.kind == TaskKind::FixedTime ? "fixed-time"
                                                         : "cron";
-  std::string run_us = std::to_string(to_us(wall_of(at)));
+  std::string run_us = std::to_string(to_us(wall_of(due)));
   std::string retries = std::to_string(task.retries);
   const char* payload =
       task.payload.data.empty()
@@ -105,15 +123,20 @@ bool PostgresJobSource::enqueue(const Task& task, TimePoint at) {
       0,
       static_cast<int>(retries.size()),
   };
+  int formats[6] = {0, 0, 1, 0, 0, 0};
 
   PGresult* r = PQexecParams(
       conn_,
       "INSERT INTO jobs (name, kind, payload, run_at_us, cron_expr, retries) "
-      "VALUES ($1, $2, $3::bytea, $4::bigint, $5, $6)",
-      6, nullptr, values, lengths, nullptr, 0);
-  bool ok = command_ok(r);
-  if (r) PQclear(r);
-  return ok;
+      "VALUES ($1, $2, $3::bytea, $4::bigint, $5, $6) RETURNING id",
+      6, nullptr, values, lengths, formats, 0);
+  if (!tuples_ok(r) || PQntuples(r) == 0) {
+    if (r) PQclear(r);
+    return std::nullopt;
+  }
+  auto id = static_cast<std::uint64_t>(std::stoull(PQgetvalue(r, 0, 0)));
+  PQclear(r);
+  return id;
 }
 
 std::optional<Claim> PostgresJobSource::pull_due(TimePoint now) {
@@ -156,14 +179,8 @@ RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us, j.cron_expr, j.retries, 
   t.kind = kind == "fixed-time" ? TaskKind::FixedTime
            : kind == "cron"     ? TaskKind::Cron
                                 : TaskKind::Immediate;
-  int length = PQgetlength(r, 0, 3);
-  if (length > 0) {
-    const char* bytes = PQgetvalue(r, 0, 3);
-    t.payload.data.clear();
-    for (int i = 0; i < length; ++i) {
-      t.payload.data.push_back(
-          static_cast<std::byte>(static_cast<unsigned char>(bytes[i])));
-    }
+  if (!PQgetisnull(r, 0, 3)) {
+    t.payload.data = payload_from_bytea(PQgetvalue(r, 0, 3));
   }
   std::int64_t run_us = std::stoll(PQgetvalue(r, 0, 4));
   if (t.kind == TaskKind::FixedTime) {

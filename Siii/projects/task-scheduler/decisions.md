@@ -102,6 +102,68 @@ the scheduler or the puller.
   sleep distribution, not real computation.
 - Steps 5–10 depend on the `Executor` interface only.
 
+## Postgres is the source of truth (realignment) — 2026-12-15
+
+- **Date:** 2026-12-15
+- **Status:** Accepted; not yet typed. Next teaching steps are R1, R2, R3.
+- **Scope:** `Siii/projects/task-scheduler` (production path after Step 6)
+
+### Context
+
+Steps 1–6 taught the scheduler, cron, simulated executor, job-source seam,
+retries, and dead-lettering. The default demo and Step 7 economics used
+`InMemoryJobSource`. Jobs lived in a process-local vector and vanished on
+exit.
+
+A real scheduler must keep every durable job in a database. The user rejected
+in-memory as the production store. They also rejected any Postgres that is
+not Docker. Job *execution* stays simulated in-process (see the executor
+decision above). Docker is required for the database only.
+
+### Decision
+
+Postgres is the source of truth for all jobs on the production path.
+
+- Callers create a job through one public C++ method, `submit(Task)`. It
+  validates, then inserts into the `jobs` table. HTTP is out of scope until
+  asked for.
+- `enqueue` belongs on the `JobSource` interface. `InMemoryJobSource` and
+  `PostgresJobSource` both implement it.
+- Durable state (submit, claim, ack, retry, dead-letter) is written to
+  Postgres. After a crash, pending jobs are still in the table.
+- `InMemoryJobSource` remains for unit tests and the early MVP steps only.
+- The in-memory `Scheduler` priority queue may hold jobs already pulled from
+  Postgres. It is a short-term tray, not the store. A restart rebuilds it by
+  pulling from Postgres again.
+- Unit tech economics (throughput and simulated latency) runs on the
+  Postgres pull path. The numbers are simulated executor sleep plus Postgres
+  round trips, not real task CPU.
+- Postgres runs only in Docker. The process connects with `SCHED_PG_DSN`.
+  Do not put credentials in source files. Homebrew, Postgres.app, and other
+  non-Docker Postgres installs are out of scope.
+
+This supersedes the Step 5 consequence that treated in-memory as the
+production pedagogical source, and the earlier guess that Docker for
+Postgres was optional.
+
+### Consequences
+
+- R1. Put `enqueue` on `JobSource`. Add `submit`. Demo and Postgres tests
+  create jobs only through `submit`. Done when a row exists in Postgres after
+  `submit`, and `pull_due` still sees it after a process restart.
+- R2. Point the worker and `main` at `PostgresJobSource`. Optional: claimed
+  jobs may enter the in-memory scheduler queue. Done when killing and
+  restarting the demo still pulls pending jobs from the table.
+- R3. Redo Step 7 economics with Postgres as the source. Formula tests may
+  still use known durations. At least one Postgres test must show that
+  samples came from a Postgres-backed `run_once`.
+- Steps 8–10 (SLA, rebalance, autoscaling) use this Postgres worker, not
+  `InMemoryJobSource`.
+- In-memory puller and retry tests stay. They do not need Docker.
+- Postgres tests and the production demo require Docker Compose (or
+  equivalent) for Postgres and a `SCHED_PG_DSN` that points at that
+  container.
+
 
 ---
 handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 

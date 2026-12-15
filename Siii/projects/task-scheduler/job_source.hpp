@@ -21,6 +21,9 @@ class JobSource {
  public:
   virtual ~JobSource() = default;
 
+  virtual std::optional<std::uint64_t> enqueue(const Task& task,
+                                               TimePoint due) = 0;
+
   // Returns the next due, unclaimed job and marks it claimed.
   virtual std::optional<Claim> pull_due(TimePoint now) = 0;
 
@@ -36,7 +39,7 @@ class JobSource {
 
 class InMemoryJobSource : public JobSource {
  public:
-  void add(const Task& task, TimePoint due);
+  std::optional<std::uint64_t> enqueue(const Task& task, TimePoint due) override;
 
   std::optional<Claim> pull_due(TimePoint now) override;
   bool ack(const Claim& claim) override;
@@ -61,6 +64,7 @@ class InMemoryJobSource : public JobSource {
   mutable std::mutex mu_;
   std::vector<Row> rows_;
   std::uint64_t next_token_{1};
+  std::uint64_t next_id_{1};
 };
 
 }  // namespace sched

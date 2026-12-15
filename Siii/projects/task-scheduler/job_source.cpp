@@ -4,9 +4,13 @@
 
 namespace sched {
 
-void InMemoryJobSource::add(const Task& task, TimePoint due) {
+std::optional<std::uint64_t> InMemoryJobSource::enqueue(const Task& task,
+                                                        TimePoint due) {
   std::lock_guard<std::mutex> lock(mu_);
-  rows_.push_back(Row{task, due, State::Pending, {}, 0});
+  Task stored = task;
+  if (stored.id == 0) stored.id = next_id_++;
+  rows_.push_back(Row{stored, due, State::Pending, {}, 0});
+  return stored.id;
 }
 
 std::optional<Claim> InMemoryJobSource::pull_due(TimePoint now) {

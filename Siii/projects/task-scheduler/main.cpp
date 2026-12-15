@@ -1,11 +1,17 @@
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
 #include "executor.hpp"
+#include "intake.hpp"
 #include "job_puller.hpp"
 #include "job_source.hpp"
 #include "retry_policy.hpp"
+
+#ifdef SCHED_HAS_POSTGRES
+#include "postgres_job_source.hpp"
+#endif
 
 namespace {
 
@@ -29,6 +35,26 @@ void show(const sched::JobPuller::Stats& s) {
             << " dead=" << s.dead_lettered << '\n';
 }
 
+void show_submit(sched::JobSource& source, const char* label) {
+  using namespace sched;
+  Intake intake(source);
+  Task t = make_immediate(std::string(label) + "-job", {std::byte{7}});
+  t.retries = 1;
+  auto id = intake.submit(t);
+  if (!id) {
+    std::cout << label << " submit rejected\n";
+    return;
+  }
+  auto claim = source.pull_due(Clock::now());
+  if (!claim) {
+    std::cout << label << " submit id=" << *id << " but pull found nothing\n";
+    return;
+  }
+  std::cout << label << " submit id=" << *id << " pull id=" << claim->task.id
+            << " name=" << claim->task.payload.name << '\n';
+  source.ack(*claim);
+}
+
 }  // namespace
 
 int main() {
@@ -41,7 +67,7 @@ int main() {
   Task recover = make_immediate("recovers", {});
   recover.id = 1;
   recover.retries = 2;
-  retry_src.add(recover, base);
+  retry_src.enqueue(recover, base);
   FlakyExecutor flaky(2);
   JobPuller retry_puller(retry_src, flaky, policy);
 
@@ -54,7 +80,7 @@ int main() {
   Task doomed = make_immediate("doomed", {});
   doomed.id = 2;
   doomed.retries = 1;
-  dead_src.add(doomed, base);
+  dead_src.enqueue(doomed, base);
   FlakyExecutor always_fails(100);
   JobPuller dead_puller(dead_src, always_fails, policy);
 
@@ -62,4 +88,17 @@ int main() {
   show(dead_puller.run_once(base, 5));
   show(dead_puller.run_once(base + milliseconds(1), 5));
   show(dead_puller.run_once(base + milliseconds(10), 5));
+
+  InMemoryJobSource mem;
+  std::cout << "submit then pull:\n";
+  show_submit(mem, "memory");
+
+#ifdef SCHED_HAS_POSTGRES
+  if (const char* dsn = std::getenv("SCHED_PG_DSN")) {
+    if (PostgresJobSource::setup_schema(dsn)) {
+      PostgresJobSource pg(dsn);
+      if (pg.healthy()) show_submit(pg, "postgres");
+    }
+  }
+#endif
 }

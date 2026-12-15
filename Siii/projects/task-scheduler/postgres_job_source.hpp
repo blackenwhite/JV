@@ -2,6 +2,8 @@
 
 #include <libpq-fe.h>
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 #include "job_source.hpp"
@@ -20,7 +22,7 @@ class PostgresJobSource : public JobSource {
 
   bool healthy() const;
   bool clear();
-  bool enqueue(const Task& task, TimePoint at);
+  std::optional<std::uint64_t> enqueue(const Task& task, TimePoint due) override;
 
   std::optional<Claim> pull_due(TimePoint now) override;
   bool ack(const Claim& claim) override;

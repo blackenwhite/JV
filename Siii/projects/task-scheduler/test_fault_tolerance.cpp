@@ -57,7 +57,7 @@ int main() {
     InMemoryJobSource src;
     Task t = make_immediate("later", {});
     t.id = 1;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto first = src.pull_due(base);
     CHECK(first.has_value());
     CHECK(src.release(*first, base + seconds(5)));
@@ -73,7 +73,7 @@ int main() {
     Task t = make_immediate("recovers", {});
     t.id = 7;
     t.retries = 2;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
 
     auto b1 = puller.run_once(base, 5);
     CHECK(b1.failed == 1);
@@ -101,7 +101,7 @@ int main() {
     Task t = make_immediate("doomed", {});
     t.id = 8;
     t.retries = 1;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
 
     auto b1 = puller.run_once(base, 5);
     CHECK(b1.failed == 1);
@@ -122,7 +122,7 @@ int main() {
     InMemoryJobSource src;
     Task t = make_immediate("stale", {});
     t.id = 10;
-    src.add(t, base);
+    CHECK(src.enqueue(t, base).has_value());
     auto first = src.pull_due(base);
     CHECK(first.has_value());
     Claim stale = *first;
