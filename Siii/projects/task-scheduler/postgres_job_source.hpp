@@ -24,7 +24,8 @@ class PostgresJobSource : public JobSource {
 
   std::optional<Claim> pull_due(TimePoint now) override;
   bool ack(const Claim& claim) override;
-  bool release(const Claim& claim) override;
+  bool release(const Claim& claim, TimePoint retry_at) override;
+  bool dead_letter(const Claim& claim) override;
 
  private:
   void ensure_connection();

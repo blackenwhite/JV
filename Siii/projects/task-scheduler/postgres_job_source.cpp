@@ -79,13 +79,15 @@ bool PostgresJobSource::enqueue(const Task& task, TimePoint at) {
   ensure_connection();
   if (!healthy()) return false;
 
-  const char* kind = task.kind == TaskKind::Immediate ? "immediate"
-                   : task.kind == TaskKind::FixedTime ? "fixed-time" : "cron";
+  const char* kind = task.kind == TaskKind::Immediate   ? "immediate"
+                     : task.kind == TaskKind::FixedTime ? "fixed-time"
+                                                        : "cron";
   std::string run_us = std::to_string(to_us(wall_of(at)));
   std::string retries = std::to_string(task.retries);
-  const char* payload = task.payload.data.empty()
-                            ? ""
-                            : reinterpret_cast<const char*>(task.payload.data.data());
+  const char* payload =
+      task.payload.data.empty()
+          ? ""
+          : reinterpret_cast<const char*>(task.payload.data.data());
 
   const char* values[6] = {
       task.payload.name.c_str(),
@@ -139,7 +141,8 @@ SET status = 'running', claim_token = $3, leased_us = $2::bigint
 FROM picked p
 WHERE j.id = p.id
 RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us, j.cron_expr, j.retries, j.attempts;
-)SQL", 3, nullptr, values, nullptr, nullptr, 0);
+)SQL",
+                             3, nullptr, values, nullptr, nullptr, 0);
 
   if (!r || PQresultStatus(r) != PGRES_TUPLES_OK || PQntuples(r) == 0) {
     if (r) PQclear(r);
@@ -151,12 +154,16 @@ RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us, j.cron_expr, j.retries, 
   t.payload.name = PQgetvalue(r, 0, 1);
   std::string kind = PQgetvalue(r, 0, 2);
   t.kind = kind == "fixed-time" ? TaskKind::FixedTime
-         : kind == "cron"       ? TaskKind::Cron
+           : kind == "cron"     ? TaskKind::Cron
                                 : TaskKind::Immediate;
   int length = PQgetlength(r, 0, 3);
   if (length > 0) {
     const char* bytes = PQgetvalue(r, 0, 3);
-    t.payload.data.assign(bytes, bytes + length);
+    t.payload.data.clear();
+    for (int i = 0; i < length; ++i) {
+      t.payload.data.push_back(
+          static_cast<std::byte>(static_cast<unsigned char>(bytes[i])));
+    }
   }
   std::int64_t run_us = std::stoll(PQgetvalue(r, 0, 4));
   if (t.kind == TaskKind::FixedTime) {
@@ -186,14 +193,34 @@ bool PostgresJobSource::ack(const Claim& claim) {
   return ok;
 }
 
-bool PostgresJobSource::release(const Claim& claim) {
+bool PostgresJobSource::release(const Claim& claim, TimePoint retry_at) {
   ensure_connection();
   if (!healthy()) return false;
+
+  std::string id = std::to_string(claim.task.id);
+  std::string run_us = std::to_string(to_us(wall_of(retry_at)));
+  const char* values[3] = {id.c_str(), claim.token.c_str(), run_us.c_str()};
+
+  PGresult* r = PQexecParams(
+      conn_,
+      "UPDATE jobs SET status='pending', claim_token=NULL, leased_us=NULL, "
+      "run_at_us=$3::bigint, attempts=attempts+1 "
+      "WHERE id=$1::bigint AND claim_token=$2",
+      3, nullptr, values, nullptr, nullptr, 0);
+  bool ok = command_ok(r) && std::string(PQcmdTuples(r)) == "1";
+  if(r) PQclear(r);
+  return ok;
+}
+
+bool PostgresJobSource::dead_letter(const Claim& claim) {
+  ensure_connection();
+  if (!healthy()) return false;
+
   std::string id = std::to_string(claim.task.id);
   const char* values[2] = {id.c_str(), claim.token.c_str()};
   PGresult* r = PQexecParams(
       conn_,
-      "UPDATE jobs SET status='pending', claim_token=NULL, leased_us=NULL, "
+      "UPDATE jobs SET status='dead', claim_token=NULL, leased_us=NULL, "
       "attempts=attempts+1 WHERE id=$1::bigint AND claim_token=$2",
       2, nullptr, values, nullptr, nullptr, 0);
   bool ok = command_ok(r) && std::string(PQcmdTuples(r)) == "1";
