@@ -101,3 +101,7 @@ the scheduler or the puller.
 - Step 7 measures the simulated executor: throughput and latency reflect the
   sleep distribution, not real computation.
 - Steps 5–10 depend on the `Executor` interface only.
+
+
+---
+handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 

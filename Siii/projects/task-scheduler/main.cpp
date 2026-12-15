@@ -1,37 +1,33 @@
 #include <chrono>
 #include <iostream>
+#include <string>
 
 #include "executor.hpp"
-#include "scheduler.hpp"
+#include "job_puller.hpp"
+#include "job_source.hpp"
 
 int main() {
   using namespace sched;
   using namespace std::chrono;
-
   const TimePoint base{};
-  Scheduler s;
+
+  InMemoryJobSource source;
   SimulatedExecutor executor(1, 3, 7);
+  JobPuller puller(source, executor);
 
-  Task a = make_immediate("alpha", {});
-  a.id = 1;
-  Task b = make_fixed("beta", {}, base + seconds(5));
-  b.id = 2;
-  Task tick = make_cron("heartbeat", {}, "* * * * *");
-  tick.id = 3;
+  for (std::uint64_t id : {1u, 2u, 3u}) {
+    Task t = make_immediate("job-" + std::to_string(id), {});
+    t.id = id;
+    source.add(t, base + seconds(id));
+  }
 
-  s.add(a, base);
-  s.add(b, base);
-  s.add(tick, base);
-
-  auto run = [&](const Task& t) {
-    ExecResult r = executor.execute(t);
-    std::cout << "running " << describe(t) << " -> "
-              << (r.ok ? "ok" : "fail") << " in "
-              << duration_cast<milliseconds>(r.elapsed).count() << "ms\n";
+  auto show = [](const JobPuller::Stats& s) {
+    std::cout << "pulled=" << s.pulled << " ok=" << s.succeeded
+              << " acked=" << s.acked << " failed=" << s.failed
+              << " released=" << s.released << '\n';
   };
 
-  std::cout << "at base: " << s.run_due(base, run) << " job(s)\n";
-  std::cout << "at due: " << s.run_due(base + seconds(5), run) << " job(s)\n";
-  std::cout << "one minute later: " << s.run_due(base + seconds(65), run)
-            << " job(s)\n";
+  show(puller.run_once(base, 5));
+  show(puller.run_once(base + seconds(2), 5));
+  show(puller.run_once(base + seconds(3), 5));
 }
