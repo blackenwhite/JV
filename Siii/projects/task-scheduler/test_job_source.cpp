@@ -67,7 +67,7 @@ int main() {
     auto first = src.pull_due(base);
     CHECK(first.has_value());
     CHECK(!src.pull_due(base).has_value());
-    CHECK(src.release(*first));
+    CHECK(src.release(*first, base));
     CHECK(src.pull_due(base).has_value());
   }
 
@@ -92,7 +92,7 @@ int main() {
     src.add(t, base);
     auto first = src.pull_due(base);
     CHECK(first.has_value());
-    CHECK(src.release(*first));
+    CHECK(src.release(*first, base));
     CHECK(src.attempts_of(5) == 1);
     auto second = src.pull_due(base);
     CHECK(second.has_value());
@@ -125,6 +125,7 @@ int main() {
     JobPuller puller(src, ex);
     Task t = make_immediate("fail", {});
     t.id = 9;
+    t.retries = 1;
     src.add(t, base);
     auto batch = puller.run_once(base, 1);
     CHECK(batch.failed == 1);

@@ -7,7 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(scheduler
   task.cpp scheduler.cpp cron.cpp clock_bridge.cpp
-  executor.cpp job_source.cpp job_puller.cpp)
+  executor.cpp job_source.cpp job_puller.cpp retry_policy.cpp)
 target_include_directories(scheduler PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(scheduler_demo main.cpp)
@@ -33,6 +33,10 @@ add_test(NAME executor_behavior COMMAND test_executor)
 add_executable(test_job_source test_job_source.cpp)
 target_link_libraries(test_job_source PRIVATE scheduler)
 add_test(NAME job_puller COMMAND test_job_source)
+
+add_executable(test_fault_tolerance test_fault_tolerance.cpp)
+target_link_libraries(test_fault_tolerance PRIVATE scheduler)
+add_test(NAME fault_tolerance COMMAND test_fault_tolerance)
 
 option(SCHED_WITH_POSTGRES "Build the Postgres-backed job source" OFF)
 if(SCHED_WITH_POSTGRES)

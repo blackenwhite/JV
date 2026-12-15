@@ -27,8 +27,11 @@ class JobSource {
   // Completes a claimed job; false means the claim token is stale.
   virtual bool ack(const Claim& claim) = 0;
 
-  // Puts a claimed job back so it can be retried.
-  virtual bool release(const Claim& claim) = 0;
+  // Puts a claimed job back, due again at retry_at.
+  virtual bool release(const Claim& claim, TimePoint retry_at) = 0;
+
+  // Moves a claimed job out of the retry loop permanently.
+  virtual bool dead_letter(const Claim& claim) = 0;
 };
 
 class InMemoryJobSource : public JobSource {
@@ -37,16 +40,20 @@ class InMemoryJobSource : public JobSource {
 
   std::optional<Claim> pull_due(TimePoint now) override;
   bool ack(const Claim& claim) override;
-  bool release(const Claim& claim) override;
+  bool release(const Claim& claim, TimePoint retry_at) override;
+  bool dead_letter(const Claim& claim) override;
 
   std::size_t pending() const;
+  std::size_t dead_count() const;
   int attempts_of(std::uint64_t id) const;
 
  private:
+  enum class State { Pending, Claimed, Dead };
+
   struct Row {
     Task task;
     TimePoint due;
-    bool claimed{false};
+    State state{State::Pending};
     std::string token;
     int attempts{0};
   };

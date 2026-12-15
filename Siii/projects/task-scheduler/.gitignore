@@ -3,6 +3,7 @@
 
 # local CMake build output (already ignored at repo root, repeated for clarity)
 build/
+build-pg/
 
 # CMake export output (already ignored at repo root)
 compile_commands.json

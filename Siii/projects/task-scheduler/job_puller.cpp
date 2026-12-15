@@ -2,8 +2,8 @@
 
 namespace sched {
 
-JobPuller::JobPuller(JobSource& source, Executor& executor)
-    : source_(source), executor_(executor) {}
+JobPuller::JobPuller(JobSource& source, Executor& executor, RetryPolicy policy)
+    : source_(source), executor_(executor), policy_(policy) {}
 
 JobPuller::Stats JobPuller::run_once(TimePoint now, std::size_t limit) {
   Stats batch;
@@ -18,7 +18,12 @@ JobPuller::Stats JobPuller::run_once(TimePoint now, std::size_t limit) {
       if (source_.ack(*claim)) ++batch.acked;
     } else {
       ++batch.failed;
-      if (source_.release(*claim)) ++batch.released;
+      if (claim->attempts < claim->task.retries) {
+        TimePoint retry_at = now + policy_.delay_for(claim->attempts);
+        if (source_.release(*claim, retry_at)) ++batch.released;
+      } else {
+        if (source_.dead_letter(*claim)) ++batch.dead_lettered;
+      }
     }
   }
 
@@ -27,6 +32,7 @@ JobPuller::Stats JobPuller::run_once(TimePoint now, std::size_t limit) {
   stats_.failed += batch.failed;
   stats_.acked += batch.acked;
   stats_.released += batch.released;
+  stats_.dead_lettered += batch.dead_lettered;
   return batch;
 }
 
