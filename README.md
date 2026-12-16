@@ -135,3 +135,4 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 ## C++ projects
 
 - [Full-text search over phone contacts](Siii/projects/week7/fts/). This C++20 prototype searches contacts with exact, prefix, fuzzy, and phonetic matching, plus spell correction. Its unified ranking explains each match and the interactive CLI supports adding contacts.
+- [Task scheduler](Siii/projects/task-scheduler/). This C++20 prototype keeps durable jobs in Postgres. A worker claims a due job with a lease and a claim token, runs a simulated task, then acknowledges it, retries it, or marks it dead. Another worker can reclaim the job after the lease expires.
