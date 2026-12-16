@@ -105,7 +105,7 @@ the scheduler or the puller.
 ## Postgres is the source of truth (realignment) — 2026-12-15
 
 - **Date:** 2026-12-15
-- **Status:** Accepted. R1, R2, and R3 done.
+- **Status:** Accepted. R1, R2, R3, Step 8, and Step 9 done. Step 10 is intentionally skipped.
 - **Scope:** `Siii/projects/task-scheduler` (production path after Step 6)
 
 ### Context
@@ -165,8 +165,10 @@ Postgres was optional.
   payload `0b`. Throughput is sequential 2 ms simulated sleep plus
   Postgres claim/ack, not task CPU. Formula `unit_economics` and a
   green `ctest` are not this proof.
-- Steps 8–10 (SLA, rebalance, autoscaling) use this Postgres worker, not
+- Step 8 uses this Postgres worker for induced failures and SLA alerts, not
   `InMemoryJobSource`.
+- Step 9 uses this Postgres worker for lease-expiry recovery and multiple
+  workers. Step 10 autoscaling is optional and intentionally skipped.
 - In-memory puller and retry tests stay. They do not need Docker.
 - Postgres tests and the production demo require Docker Compose (or
   equivalent) for Postgres and a `SCHED_PG_DSN` that points at that
@@ -175,19 +177,31 @@ Postgres was optional.
 
 ## Job puller should be as fault tolerant as possible — 2026-12-15
 
-- **Status:** Accepted intent. Not implemented in R3.
+- **Status:** Accepted intent. Partially implemented in Step 9.
 - **Scope:** `JobPuller` and the Postgres claim/lease path.
 
 ### Decision
 
-Make the job puller as fault tolerant as the exercise allows. Today it only
-retries when `execute` returns failure (backoff, release, dead-letter, claim
-tokens). It does not recover a crash after claim and before ack, except
-whatever the Postgres lease already does.
+Make the job puller as fault tolerant as the exercise allows. It retries when
+`execute` returns failure (backoff, release, dead-letter, claim tokens), and
+Step 9 reclaims a Postgres job after its lease expires.
 
-Later work should cover process death while `running`, failed ack after a
-successful execute, and reclaim without double-work where we can. Out of R3:
-SLA, rebalance, autoscaling.
+Step 9 now reclaims expired `running` jobs, assigns a new claim token, and
+rejects mutations made with the old token. A worker that continues after its
+lease expires can still duplicate execution, so this is recovery rather than
+exactly-once execution.
+
+The following limitations remain:
+
+- A hung executor is not detected because SLA measurement runs only after
+  `execute()` returns.
+- There is no heartbeat or lease renewal.
+- A successful execution followed by a failed `ack()` is counted as a
+  successful execution but is not durably completed.
+- Reclaiming an expired lease can repeat work when the original worker
+  continues running.
+- SLA alerts are stored in memory and printed locally. They are not delivered
+  to an external alerting system.
 
 ## Callouts / known issues after step 7 — 2026-12-16
 
@@ -199,11 +213,23 @@ SLA, rebalance, autoscaling.
   deletes every row in `jobs`. A disposable database is not required. This
   is a practice prototype.
 - `succeeded` and economics `units` count a successful execution even when
-  the later Postgres `ack` fails. Check later.
-- Expired `running` jobs are not reclaimed. The claim query only selects
-  `pending` and `ready` jobs, so crash recovery is unfinished. Check later.
-- A Postgres test without `SCHED_PG_DSN` skips. A green test alone does not
-  prove the database path. Check later.
+  the later Postgres `ack` fails. This remains a known limitation.
+- A Postgres test without `SCHED_PG_DSN` skips. The verified Postgres run used
+  the DSN and passed all 11 tests.
+- `clear()` deletes every row in `jobs`, so the economics, SLA, and rebalance
+  exercises are not safe for a shared production database.
+
+## Step 8 and Step 9 verification — 2026-12-16
+
+- **Status:** Complete. Step 10 is intentionally skipped.
+- Step 8 built and passed its SLA unit test. The Postgres SLA demo submitted
+  `sla-fail` and `sla-ok`, reported two alerts above the 1 ms limit, and
+  produced one dead-lettered job and one acknowledged job.
+- Step 9 built and passed the two-worker Postgres rebalance test. The test
+  reclaimed an expired lease, rejected the old claim token, and acknowledged
+  the replacement claim.
+- The Postgres-enabled build and full test suite passed 11/11 tests with
+  `SCHED_PG_DSN` set.
 
 ---
 handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 
