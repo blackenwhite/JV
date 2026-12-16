@@ -1,6 +1,5 @@
 #include "postgres_job_source.hpp"
 
-#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -28,7 +27,6 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_due_idx ON jobs (status, run_at_us, id);
 )SQL";
 
-std::atomic<std::uint64_t> token_seq{1};
 
 bool command_ok(PGresult* r) {
   return r != nullptr && PQresultStatus(r) == PGRES_COMMAND_OK;
@@ -146,26 +144,34 @@ std::optional<Claim> PostgresJobSource::pull_due(TimePoint now) {
   const auto wall = wall_of(now);
   std::string at_us = std::to_string(to_us(wall));
   std::string lease_us = std::to_string(to_us(wall + std::chrono::seconds(30)));
-  std::string token = "pg-" + std::to_string(token_seq.fetch_add(1));
 
-  const char* values[3] = {at_us.c_str(), lease_us.c_str(), token.c_str()};
+  const char* values[2] = {at_us.c_str(), lease_us.c_str()};
   PGresult* r = PQexecParams(conn_, R"SQL(
 WITH picked AS (
   SELECT id FROM jobs
-  WHERE status IN ('pending', 'ready')
+  WHERE (
+    status IN ('pending', 'ready')
     AND run_at_us <= $1::bigint
     AND (leased_us IS NULL OR leased_us <= $1::bigint)
+  ) OR (
+    status = 'running'
+    AND leased_us IS NOT NULL
+    AND leased_us <= $1::bigint
+  )
   ORDER BY run_at_us, id
   FOR UPDATE SKIP LOCKED
   LIMIT 1
 )
 UPDATE jobs j
-SET status = 'running', claim_token = $3, leased_us = $2::bigint
+SET status = 'running',
+    claim_token = 'xid:' || pg_current_xact_id()::text,
+    leased_us = $2::bigint
 FROM picked p
 WHERE j.id = p.id
-RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us, j.cron_expr, j.retries, j.attempts;
+RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us,
+          j.cron_expr, j.retries, j.attempts, j.claim_token;
 )SQL",
-                             3, nullptr, values, nullptr, nullptr, 0);
+                             2, nullptr, values, nullptr, nullptr, 0);
 
   if (!r || PQresultStatus(r) != PGRES_TUPLES_OK || PQntuples(r) == 0) {
     if (r) PQclear(r);
@@ -175,20 +181,28 @@ RETURNING j.id, j.name, j.kind, j.payload, j.run_at_us, j.cron_expr, j.retries, 
   Task t;
   t.id = static_cast<std::uint64_t>(std::stoull(PQgetvalue(r, 0, 0)));
   t.payload.name = PQgetvalue(r, 0, 1);
+
   std::string kind = PQgetvalue(r, 0, 2);
   t.kind = kind == "fixed-time" ? TaskKind::FixedTime
            : kind == "cron"     ? TaskKind::Cron
                                 : TaskKind::Immediate;
+
   if (!PQgetisnull(r, 0, 3)) {
     t.payload.data = payload_from_bytea(PQgetvalue(r, 0, 3));
   }
+
   std::int64_t run_us = std::stoll(PQgetvalue(r, 0, 4));
   if (t.kind == TaskKind::FixedTime) {
     t.run_at = steady_of(from_us(run_us), now);
   }
-  if (!PQgetisnull(r, 0, 5)) t.cron = CronSpec{PQgetvalue(r, 0, 5)};
+
+  if (!PQgetisnull(r, 0, 5)) {
+    t.cron = CronSpec{PQgetvalue(r, 0, 5)};
+  }
+
   t.retries = std::stoi(PQgetvalue(r, 0, 6));
   int attempts = std::stoi(PQgetvalue(r, 0, 7));
+  std::string token = PQgetvalue(r, 0, 8);
 
   Claim claim{t, token, attempts};
   PQclear(r);

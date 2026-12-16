@@ -62,6 +62,11 @@ if(SCHED_WITH_POSTGRES)
   target_link_libraries(test_postgres_source PRIVATE scheduler)
   add_test(NAME postgres_job_source COMMAND test_postgres_source)
 
+  add_executable(test_rebalance test_rebalance.cpp)
+  target_link_libraries(test_rebalance PRIVATE scheduler)
+  add_test(NAME postgres_rebalance COMMAND test_rebalance)
+  set_tests_properties(postgres_rebalance PROPERTIES SKIP_RETURN_CODE 77)
+
   add_executable(sla_demo sla_demo.cpp)
   target_link_libraries(sla_demo PRIVATE scheduler)
 endif()
