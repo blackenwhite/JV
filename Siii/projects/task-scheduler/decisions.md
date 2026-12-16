@@ -189,5 +189,21 @@ Later work should cover process death while `running`, failed ack after a
 successful execute, and reclaim without double-work where we can. Out of R3:
 SLA, rebalance, autoscaling.
 
+## Callouts / known issues after step 7 — 2026-12-16
+
+- **Date:** 2026-12-16
+- **Status:** Recorded. Not a code change.
+- **Scope:** `Siii/projects/task-scheduler` after R3
+
+- `scheduler_demo economics` and the Postgres test call `clear()`, which
+  deletes every row in `jobs`. A disposable database is not required. This
+  is a practice prototype.
+- `succeeded` and economics `units` count a successful execution even when
+  the later Postgres `ack` fails. Check later.
+- Expired `running` jobs are not reclaimed. The claim query only selects
+  `pending` and `ready` jobs, so crash recovery is unfinished. Check later.
+- A Postgres test without `SCHED_PG_DSN` skips. A green test alone does not
+  prove the database path. Check later.
+
 ---
 handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 
