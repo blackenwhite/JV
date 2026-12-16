@@ -197,7 +197,11 @@ The following limitations remain:
   `execute()` returns.
 - There is no heartbeat or lease renewal.
 - A successful execution followed by a failed `ack()` is counted as a
-  successful execution but is not durably completed.
+  successful execution, and the row stays `running`. Known issue, accepted
+  until further notice (2026-12-16). The first result is discarded. After the
+  lease expires, about 30 seconds, `pull_due` reclaims that row and another
+  worker runs the job again. That second run is how the job still gets done.
+  The same worker does not retry the acknowledgement.
 - Reclaiming an expired lease can repeat work when the original worker
   continues running.
 - SLA alerts are stored in memory and printed locally. They are not delivered
@@ -213,7 +217,10 @@ The following limitations remain:
   deletes every row in `jobs`. A disposable database is not required. This
   is a practice prototype.
 - `succeeded` and economics `units` count a successful execution even when
-  the later Postgres `ack` fails. This remains a known limitation.
+  the later Postgres `ack` fails. Known issue, accepted until further notice
+  (2026-12-16). The job still gets done: after the lease expires, another
+  worker claims the `running` row and runs it again. The first result is
+  discarded.
 - A Postgres test without `SCHED_PG_DSN` skips. The verified Postgres run used
   the DSN and passed all 11 tests.
 - `clear()` deletes every row in `jobs`, so the economics, SLA, and rebalance
