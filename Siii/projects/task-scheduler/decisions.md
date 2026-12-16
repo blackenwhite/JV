@@ -105,7 +105,7 @@ the scheduler or the puller.
 ## Postgres is the source of truth (realignment) — 2026-12-15
 
 - **Date:** 2026-12-15
-- **Status:** Accepted. R1 and R2 done. Next teaching step is R3.
+- **Status:** Accepted. R1, R2, and R3 done.
 - **Scope:** `Siii/projects/task-scheduler` (production path after Step 6)
 
 ### Context
@@ -158,9 +158,13 @@ Postgres was optional.
   `pending` after process 1 exited, `running` after process 2 `pull_due`.
   Default no-arg demo stays in-memory (recover/doomed/memory). Optional
   leftover: `JobPuller` on Postgres, claimed jobs on the `Scheduler` queue.
-- R3. Not started. Redo Step 7 economics with Postgres as the source.
-  Formula tests may still use known durations. At least one Postgres test
-  must show that samples came from a Postgres-backed `run_once`.
+- R3. Done. 2026-12-15: `scheduler_demo economics` submitted jobs 16–20
+  (`econ-job`), `JobPuller::run_once` pulled 5 / ok 5, printed
+  `units=5 wall_us=20331 mean_us=2456 p50_us=2511 p99_us=2512
+  units_per_second=245.926`. `SELECT` showed those five rows `done`,
+  payload `0b`. Throughput is sequential 2 ms simulated sleep plus
+  Postgres claim/ack, not task CPU. Formula `unit_economics` and a
+  green `ctest` are not this proof.
 - Steps 8–10 (SLA, rebalance, autoscaling) use this Postgres worker, not
   `InMemoryJobSource`.
 - In-memory puller and retry tests stay. They do not need Docker.
@@ -185,14 +189,21 @@ Later work should cover process death while `running`, failed ack after a
 successful execute, and reclaim without double-work where we can. Out of R3:
 SLA, rebalance, autoscaling.
 
-## results for unit economics after step7, r3:
-- R3. Done. 2026-12-15: `scheduler_demo economics` submitted jobs 16–20
-  (`econ-job`), `JobPuller::run_once` pulled 5 / ok 5, printed
-  `units=5 wall_us=20331 mean_us=2456 p50_us=2511 p99_us=2512
-  units_per_second=245.926`. `SELECT` showed those five rows `done`,
-  payload `0b`. Throughput is sequential 2 ms simulated sleep plus
-  Postgres claim/ack, not task CPU. Formula `unit_economics` and a
-  green `ctest` are not this proof.
+## Callouts / known issues after step 7 — 2026-12-16
+
+- **Date:** 2026-12-16
+- **Status:** Recorded. Not a code change.
+- **Scope:** `Siii/projects/task-scheduler` after R3
+
+- `scheduler_demo economics` and the Postgres test call `clear()`, which
+  deletes every row in `jobs`. A disposable database is not required. This
+  is a practice prototype.
+- `succeeded` and economics `units` count a successful execution even when
+  the later Postgres `ack` fails. Check later.
+- Expired `running` jobs are not reclaimed. The claim query only selects
+  `pending` and `ready` jobs, so crash recovery is unfinished. Check later.
+- A Postgres test without `SCHED_PG_DSN` skips. A green test alone does not
+  prove the database path. Check later.
 
 ---
 handoff at: /var/folders/gr/d5b8pgkj0ysgsng71m_wxzr00000gn/T/task-scheduler-handoff.md 
