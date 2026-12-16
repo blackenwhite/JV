@@ -194,7 +194,12 @@ exactly-once execution.
 The following limitations remain:
 
 - A hung executor is not detected because SLA measurement runs only after
-  `execute()` returns.
+  `execute()` returns. Left as-is on 2026-12-16. An in-process watcher was
+  considered and skipped. The mitigation is the existing 30 second lease plus
+  another worker process: `pull_due` reclaims the row, and the stale token
+  cannot update it. This needs at least two worker processes, and the job may
+  run twice. A supervisor can kill and restart a process that stays stuck. The
+  OS leaves a waiting process alive.
 - There is no heartbeat or lease renewal.
 - A successful execution followed by a failed `ack()` is counted as a
   successful execution, and the row stays `running`. Known issue, accepted
