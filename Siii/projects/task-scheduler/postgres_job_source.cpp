@@ -225,7 +225,7 @@ bool PostgresJobSource::release(const Claim& claim, TimePoint retry_at) {
       "WHERE id=$1::bigint AND claim_token=$2",
       3, nullptr, values, nullptr, nullptr, 0);
   bool ok = command_ok(r) && std::string(PQcmdTuples(r)) == "1";
-  if(r) PQclear(r);
+  if (r) PQclear(r);
   return ok;
 }
 
