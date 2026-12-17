@@ -52,4 +52,30 @@ class BrokerTest {
         assertArrayEquals(key, secondRead.get(0).key());
         assertArrayEquals(value, secondRead.get(0).value());
     }
+
+    // The same key selects one partition, and successive records in that partition receive offsets 0 and 1.
+    @Test
+    void sameKeyUsesOnePartitionWithContiguousOffsets() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult first =
+                broker.append(topic, key, "first".getBytes(StandardCharsets.UTF_8));
+        Broker.AppendResult second =
+                broker.append(topic, key, "second".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(first.partition(), second.partition());
+        assertEquals(0L, first.offset());
+        assertEquals(1L, second.offset());
+
+        List<Broker.BrokerRecord> records =
+                broker.read(topic, first.partition(), 0L);
+
+        assertEquals(2, records.size());
+        assertEquals(0L, records.get(0).offset());
+        assertEquals(1L, records.get(1).offset());
+    }
 }
