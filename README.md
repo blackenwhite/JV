@@ -59,6 +59,10 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 
 - [Raw TCP file upload](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week6/upload/). A loopback TCP server accepts one HTTP POST and writes the body to a file in 8 kibibyte reads. `UploadClient` streams a source file in 8 kibibyte chunks, then a 1 gibibyte run compares SHA-256 hashes of the source and the stored file.
 
+## Kafka-like broker
+
+- [Kafka-like broker with Postgres](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week7/kafkabrokerpg/). An in-process broker stores topics, records, partitions, offsets, and consumer positions in Postgres. A producer appends records by key. A consumer reads from a chosen offset and commits its next offset, so a crash before commit can cause the record to be read again.
+
 ## Two-phase commit
 
 - [In-memory two-phase commit](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week2/twoPC/). A coordinator asks two accounts to prepare a transfer. The coordinator records COMMIT or ABORT. The coordinator then tells both accounts that decision.

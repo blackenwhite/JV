@@ -214,6 +214,44 @@ public final class Broker {
         }
     }
 
+    public void delete(String topic) {
+        try (Connection connection = open()) {
+            connection.setAutoCommit(false);
+
+            try {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "DELETE FROM committed_offsets WHERE topic = ?")) {
+                    statement.setString(1, topic);
+                    statement.executeUpdate();
+                }
+
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "DELETE FROM records WHERE topic = ?")) {
+                    statement.setString(1, topic);
+                    statement.executeUpdate();
+                }
+
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "DELETE FROM topics WHERE name = ?")) {
+                    statement.setString(1, topic);
+                    statement.executeUpdate();
+                }
+
+                connection.commit();
+            } catch (RuntimeException | SQLException exception) {
+                connection.rollback();
+
+                if (exception instanceof BrokerException brokerException) {
+                    throw brokerException;
+                }
+
+                throw new BrokerException(exception.getMessage());
+            }
+        } catch (SQLException exception) {
+            throw new BrokerException(exception.getMessage());
+        }
+    }
+
     private int partitionCount(Connection  connection, String topic) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT partition_count FROM topics where name = ?"

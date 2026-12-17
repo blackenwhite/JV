@@ -7,6 +7,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class BrokerTest {
 
@@ -228,5 +229,55 @@ class BrokerTest {
 
         assertEquals(1, secondRead.size());
         assertArrayEquals(value, secondRead.get(0).value());
+    }
+
+    // Deleting a topic removes its records and committed offsets, so recreating it starts empty.
+    @Test
+    void deleteRemovesTopicRecordsAndCommittedOffsets() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+        Broker.AppendResult appended =
+                broker.append(topic, key, "paid".getBytes(StandardCharsets.UTF_8));
+
+        broker.commit(
+                "alice",
+                topic,
+                appended.partition(),
+                1L);
+
+        broker.delete(topic);
+
+        assertThrows(
+                BrokerException.class,
+                () -> broker.lookup("alice", topic, appended.partition()));
+
+        broker.create(topic, 3);
+
+        assertEquals(
+                0L,
+                broker.lookup("alice", topic, appended.partition()));
+        assertEquals(
+                0,
+                broker.read(topic, appended.partition(), 0L).size());
+    }
+
+    // A topic keeps its original partition count when a second create attempts a different count.
+    @Test
+    void topicPartitionCountIsFixedAfterCreation() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+
+        broker.create(topic, 3);
+
+        assertThrows(
+                BrokerException.class,
+                () -> broker.create(topic, 5));
+
+        assertThrows(
+                BrokerException.class,
+                () -> broker.lookup("alice", topic, 3));
     }
 }
