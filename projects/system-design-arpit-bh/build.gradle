@@ -32,3 +32,8 @@ tasks.named('test') {
         }
     }
 }
+
+tasks.register('brokerBenchmark', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.nabajyoti.systemdesign.week7.kafkabrokerpg.BrokerBenchmark'
+}
