@@ -105,4 +105,29 @@ class BrokerTest {
         assertArrayEquals(emptyKey, records.get(0).key());
         assertArrayEquals(emptyValue, records.get(0).value());
     }
+
+    // Retrying the same append stores a second record instead of deduplicating it.
+    @Test
+    void retryingAnAppendStoresAnotherRecord() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+        byte[] value = "paid".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult first = broker.append(topic, key, value);
+        Broker.AppendResult retry = broker.append(topic, key, value);
+
+        assertEquals(first.partition(), retry.partition());
+        assertEquals(0L, first.offset());
+        assertEquals(1L, retry.offset());
+
+        List<Broker.BrokerRecord> records =
+                broker.read(topic, first.partition(), 0L);
+
+        assertEquals(2, records.size());
+        assertArrayEquals(value, records.get(0).value());
+        assertArrayEquals(value, records.get(1).value());
+    }
 }
