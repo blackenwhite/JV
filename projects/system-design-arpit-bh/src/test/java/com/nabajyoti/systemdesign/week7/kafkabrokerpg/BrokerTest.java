@@ -52,4 +52,82 @@ class BrokerTest {
         assertArrayEquals(key, secondRead.get(0).key());
         assertArrayEquals(value, secondRead.get(0).value());
     }
+
+    // The same key selects one partition, and successive records in that partition receive offsets 0 and 1.
+    @Test
+    void sameKeyUsesOnePartitionWithContiguousOffsets() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult first =
+                broker.append(topic, key, "first".getBytes(StandardCharsets.UTF_8));
+        Broker.AppendResult second =
+                broker.append(topic, key, "second".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(first.partition(), second.partition());
+        assertEquals(0L, first.offset());
+        assertEquals(1L, second.offset());
+
+        List<Broker.BrokerRecord> records =
+                broker.read(topic, first.partition(), 0L);
+
+        assertEquals(2, records.size());
+        assertEquals(0L, records.get(0).offset());
+        assertEquals(1L, records.get(1).offset());
+    }
+
+    // An empty key selects a stable partition, and an empty value is returned unchanged.
+    @Test
+    void emptyKeyAndEmptyValueAreValidRecordData() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] emptyKey = new byte[0];
+        byte[] emptyValue = new byte[0];
+
+        Broker.AppendResult first =
+                broker.append(topic, emptyKey, emptyValue);
+        Broker.AppendResult second =
+                broker.append(topic, emptyKey, "later".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(first.partition(), second.partition());
+        assertEquals(0L, first.offset());
+        assertEquals(1L, second.offset());
+
+        List<Broker.BrokerRecord> records =
+                broker.read(topic, first.partition(), 0L);
+
+        assertEquals(2, records.size());
+        assertArrayEquals(emptyKey, records.get(0).key());
+        assertArrayEquals(emptyValue, records.get(0).value());
+    }
+
+    // Retrying the same append stores a second record instead of deduplicating it.
+    @Test
+    void retryingAnAppendStoresAnotherRecord() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+        byte[] value = "paid".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult first = broker.append(topic, key, value);
+        Broker.AppendResult retry = broker.append(topic, key, value);
+
+        assertEquals(first.partition(), retry.partition());
+        assertEquals(0L, first.offset());
+        assertEquals(1L, retry.offset());
+
+        List<Broker.BrokerRecord> records =
+                broker.read(topic, first.partition(), 0L);
+
+        assertEquals(2, records.size());
+        assertArrayEquals(value, records.get(0).value());
+        assertArrayEquals(value, records.get(1).value());
+    }
 }
