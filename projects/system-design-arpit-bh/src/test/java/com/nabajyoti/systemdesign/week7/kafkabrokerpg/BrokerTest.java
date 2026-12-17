@@ -130,4 +130,30 @@ class BrokerTest {
         assertArrayEquals(value, records.get(0).value());
         assertArrayEquals(value, records.get(1).value());
     }
+
+    // Reading from a chosen offset returns that record and later records, but not earlier records.
+    @Test
+    void readStartsAtTheRequestedOffset() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+
+        broker.append(topic, key, "first".getBytes(StandardCharsets.UTF_8));
+        Broker.AppendResult second =
+                broker.append(topic, key, "second".getBytes(StandardCharsets.UTF_8));
+
+        List<Broker.BrokerRecord> fromSecond =
+                broker.read(topic, second.partition(), second.offset());
+        List<Broker.BrokerRecord> afterEnd =
+                broker.read(topic, second.partition(), second.offset() + 1);
+
+        assertEquals(1, fromSecond.size());
+        assertEquals(1L, fromSecond.get(0).offset());
+        assertArrayEquals(
+                "second".getBytes(StandardCharsets.UTF_8),
+                fromSecond.get(0).value());
+        assertEquals(0, afterEnd.size());
+    }
 }
