@@ -1,0 +1,5 @@
+# Shared picture
+
+Agreed description of this prototype.
+
+A producer appends one record to an existing topic by passing a key and a value. The broker picks the partition from the key, and the call returns that partition and the new offset only after the row is committed. If that commit succeeded and the producer missed the return, a retry stores a second record. A consumer looks up the committed offset for its name on one partition, which is 0 when nothing is stored, then reads from an offset it chooses. The records stay in the log. It commits an offset it chooses under its name, and a crash before that commit means a later read sees those records again. Postgres stores the topic and its partition count, one row per record, and each consumer name's committed offset. It assigns each partition's offsets as 0, 1, 2, with no holes, in the same transaction as the insert. A create, append, saved offset, or delete is stored only when its transaction commits, and deleting a topic removes that topic's partition count, records, and committed offsets together.
