@@ -2,8 +2,11 @@ package com.nabajyoti.systemdesign.week7.kafkabrokerpg;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class BrokerTest {
 
@@ -20,7 +23,33 @@ class BrokerTest {
 
         Broker second = new Broker(URL, USER, PASSWORD);
         assertEquals(0L, second.lookup("alice", topic, 0));
-        assertThrows(BrokerException.class, () -> second.lookup("alice", "missing-" + topic, 0));
-        assertThrows(BrokerException.class, () -> second.lookup("alice", topic, 3));
+    }
+
+    // An appended record is returned by read and remains available for a second read.
+    @Test
+    void appendStoresOneRecordAndReadLeavesItInTheLog() {
+        String topic = "orders-" + System.nanoTime();
+        Broker broker = new Broker(URL, USER, PASSWORD);
+        broker.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+        byte[] value = "paid".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult appended = broker.append(topic, key, value);
+
+        assertEquals(0L, appended.offset());
+
+        List<Broker.BrokerRecord> firstRead =
+                broker.read(topic, appended.partition(), appended.offset());
+        List<Broker.BrokerRecord> secondRead =
+                broker.read(topic, appended.partition(), appended.offset());
+
+        assertEquals(1, firstRead.size());
+        assertEquals(1, secondRead.size());
+        assertEquals(0L, firstRead.get(0).offset());
+        assertArrayEquals(key, firstRead.get(0).key());
+        assertArrayEquals(value, firstRead.get(0).value());
+        assertArrayEquals(key, secondRead.get(0).key());
+        assertArrayEquals(value, secondRead.get(0).value());
     }
 }

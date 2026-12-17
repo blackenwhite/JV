@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 
 public final class Broker {
     private final String url;
@@ -80,6 +81,95 @@ public final class Broker {
         }
     }
 
+    public record AppendResult(int partition, long offset) {
+    }
+
+    public record BrokerRecord(byte[] key, byte[] value, long offset) {
+    }
+
+    public AppendResult append(String topic, byte[] key, byte[] value) {
+        try (Connection connection = open()) {
+            connection.setAutoCommit(false);
+
+            try {
+                int partitionCount;
+
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT partition_count FROM topics WHERE name = ? FOR UPDATE")) {
+                    statement.setString(1, topic);
+
+                    try (ResultSet rows = statement.executeQuery()) {
+                        if (!rows.next()) {
+                            throw new BrokerException("unknown topic");
+                        }
+                        partitionCount = rows.getInt(1);
+                    }
+                }
+
+                int partition = Math.floorMod(java.util.Arrays.hashCode(key), partitionCount);
+                long offset = nextOffset(connection, topic, partition);
+
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "INSERT INTO records "
+                                + "(topic, partition, log_offset, record_key, record_value) "
+                                + "VALUES (?, ?, ?, ?, ?)")) {
+                    statement.setString(1, topic);
+                    statement.setInt(2, partition);
+                    statement.setLong(3, offset);
+                    statement.setBytes(4, key);
+                    statement.setBytes(5, value);
+                    statement.executeUpdate();
+                }
+
+                connection.commit();
+                return new AppendResult(partition, offset);
+            } catch (RuntimeException | SQLException exception) {
+                connection.rollback();
+                if (exception instanceof BrokerException brokerException) {
+                    throw brokerException;
+                }
+                throw new BrokerException(exception.getMessage());
+            }
+        } catch (SQLException exception) {
+            throw new BrokerException(exception.getMessage());
+        }
+    }
+
+    public List<BrokerRecord> read(String topic, int partition, long fromOffset) {
+        try (Connection connection = open()) {
+            int partitionCount = partitionCount(connection, topic);
+
+            if (partition < 0 || partition >= partitionCount) {
+                throw new BrokerException("partition is outside this topic");
+            }
+
+            try (PreparedStatement statement = connection.prepareStatement(
+                    "SELECT log_offset, record_key, record_value "
+                            + "FROM records "
+                            + "WHERE topic = ? AND partition = ? AND log_offset >= ? "
+                            + "ORDER BY log_offset")) {
+                statement.setString(1, topic);
+                statement.setInt(2, partition);
+                statement.setLong(3, fromOffset);
+
+                try (ResultSet rows = statement.executeQuery()) {
+                    List<BrokerRecord> records = new java.util.ArrayList<>();
+
+                    while (rows.next()) {
+                        records.add(new BrokerRecord(
+                                rows.getBytes("record_key"),
+                                rows.getBytes("record_value"),
+                                rows.getLong("log_offset")));
+                    }
+
+                    return records;
+                }
+            }
+        } catch (SQLException exception) {
+            throw new BrokerException(exception.getMessage());
+        }
+    }
+
     private int partitionCount(Connection  connection, String topic) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT partition_count FROM topics where name = ?"
@@ -97,5 +187,21 @@ public final class Broker {
 
     private Connection open() throws SQLException {
         return DriverManager.getConnection(url, user, password);
+    }
+
+    private long nextOffset(Connection connection, String topic, int partition) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT COALESCE(MAX(log_offset) + 1, 0) "
+                        + "FROM records "
+                        + "WHERE topic = ? AND partition = ?"
+        )) {
+            statement.setString(1, topic);
+            statement.setInt(2, partition);
+
+            try(ResultSet rows = statement.executeQuery()) {
+                rows.next();
+                return rows.getLong(1);
+            }
+        }
     }
 }
