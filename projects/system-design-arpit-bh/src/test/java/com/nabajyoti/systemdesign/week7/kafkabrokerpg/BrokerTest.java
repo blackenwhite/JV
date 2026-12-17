@@ -156,4 +156,46 @@ class BrokerTest {
                 fromSecond.get(0).value());
         assertEquals(0, afterEnd.size());
     }
+
+    // A committed offset is stored for the consumer name, visible to another broker, and can be moved backward by the caller.
+    @Test
+    void commitStoresAndRewindsTheCallerSelectedOffset() {
+        String topic = "orders-" + System.nanoTime();
+        Broker first = new Broker(URL, USER, PASSWORD);
+        first.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult firstRecord =
+                first.append(topic, key, "first".getBytes(StandardCharsets.UTF_8));
+        Broker.AppendResult secondRecord =
+                first.append(topic, key, "second".getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(0L, first.lookup(
+                "alice",
+                topic,
+                firstRecord.partition()));
+
+        first.commit(
+                "alice",
+                topic,
+                firstRecord.partition(),
+                secondRecord.offset());
+
+        Broker second = new Broker(URL, USER, PASSWORD);
+
+        assertEquals(
+                secondRecord.offset(),
+                second.lookup("alice", topic, firstRecord.partition()));
+
+        second.commit(
+                "alice",
+                topic,
+                firstRecord.partition(),
+                firstRecord.offset());
+
+        assertEquals(
+                firstRecord.offset(),
+                first.lookup("alice", topic, firstRecord.partition()));
+    }
 }

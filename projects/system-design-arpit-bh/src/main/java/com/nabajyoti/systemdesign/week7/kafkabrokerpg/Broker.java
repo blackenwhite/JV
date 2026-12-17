@@ -170,6 +170,50 @@ public final class Broker {
         }
     }
 
+    public void commit(
+            String consumerName,
+            String topic,
+            int partition,
+            long nextOffset) {
+        try(Connection connection = open()) {
+            connection.setAutoCommit(false);
+
+            try {
+                int partitionCount = partitionCount(connection, topic);
+
+                if(partition < 0 || partition >= partitionCount) {
+                    throw new BrokerException("partition is outside this topic");
+                }
+
+                try(PreparedStatement statement = connection.prepareStatement(
+                        "INSERT INTO committed_offsets "
+                                + "(consumer_name, topic, partition, next_offset) "
+                                + "VALUES (?, ?, ?, ?) "
+                                + "ON CONFLICT (consumer_name, topic, partition) "
+                                + "DO UPDATE SET next_offset = EXCLUDED.next_offset"
+                )) {
+                    statement.setString(1, consumerName);
+                    statement.setString(2, topic);
+                    statement.setInt(3, partition);
+                    statement.setLong(4, nextOffset);
+                    statement.executeUpdate();
+                }
+
+                connection.commit();
+            } catch (RuntimeException | SQLException exception) {
+                connection.rollback();
+
+                if(exception instanceof BrokerException brokerException) {
+                    throw brokerException;
+                }
+
+                throw new BrokerException(exception.getMessage());
+            }
+        } catch (SQLException e) {
+            throw new BrokerException(e.getMessage());
+        }
+    }
+
     private int partitionCount(Connection  connection, String topic) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT partition_count FROM topics where name = ?"
