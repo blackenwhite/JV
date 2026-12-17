@@ -198,4 +198,35 @@ class BrokerTest {
                 firstRecord.offset(),
                 first.lookup("alice", topic, firstRecord.partition()));
     }
+
+    // A record that was read but not committed is available again from the unchanged committed offset.
+    @Test
+    void anUncommittedReadIsAvailableAgain() {
+        String topic = "orders-" + System.nanoTime();
+        Broker first = new Broker(URL, USER, PASSWORD);
+        first.create(topic, 3);
+
+        byte[] key = "customer-7".getBytes(StandardCharsets.UTF_8);
+        byte[] value = "paid".getBytes(StandardCharsets.UTF_8);
+
+        Broker.AppendResult appended = first.append(topic, key, value);
+
+        List<Broker.BrokerRecord> firstRead =
+                first.read(topic, appended.partition(), 0L);
+
+        assertEquals(1, firstRead.size());
+        assertArrayEquals(value, firstRead.get(0).value());
+
+        Broker second = new Broker(URL, USER, PASSWORD);
+
+        assertEquals(
+                0L,
+                second.lookup("alice", topic, appended.partition()));
+
+        List<Broker.BrokerRecord> secondRead =
+                second.read(topic, appended.partition(), 0L);
+
+        assertEquals(1, secondRead.size());
+        assertArrayEquals(value, secondRead.get(0).value());
+    }
 }
