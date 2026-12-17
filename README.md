@@ -61,7 +61,7 @@ Add new projects under `projects/`, then include them in `settings.gradle`.
 
 ## Kafka-like broker
 
-- [Kafka-like broker with Postgres](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week7/kafkabrokerpg/). An in-process broker stores topics, records, partitions, offsets, and consumer positions in Postgres. A producer appends records by key. A consumer reads from a chosen offset and commits its next offset, so a crash before commit can cause the record to be read again.
+- [Kafka-like broker with Postgres](projects/system-design-arpit-bh/src/main/java/com/nabajyoti/systemdesign/week7/kafkabrokerpg/). An in-process broker stores topics, records, partitions, offsets, and consumer positions etc. in Postgres. A producer appends records by key. A consumer reads from a chosen offset and commits its next offset, so a crash before commit can cause the record to be read again.
 
 ## Two-phase commit
 
