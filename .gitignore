@@ -45,3 +45,9 @@ cmake-build-*/
 
 # Project-local executable created by the contacts FTS exercise
 Siii/projects/week7/fts/contacts_search
+
+# Local learning scratch
+Siii/projects/learning/
+
+# Local Rust exercise scratch
+Rustom/exercise/
