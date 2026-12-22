@@ -5,7 +5,9 @@ class UnsupportedOperationError(RuntimeError):
     pass
 
 
-def minute_key(created_at: str) -> str:
+def bucket_key(created_at: str) -> str:
     instant = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
     utc = instant.astimezone(timezone.utc)
-    return utc.strftime("%Y%m%d%H%M")
+    floored_second = utc.second - (utc.second % 10)
+    start = utc.replace(second=floored_second, microsecond=0)
+    return start.strftime("%Y%m%d%H%M%S")
