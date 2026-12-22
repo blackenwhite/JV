@@ -1,0 +1,74 @@
+[
+  {
+    "event_id": "e1",
+    "comment_id": "c-hour",
+    "post_id": "p-000001",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:27:20.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e2",
+    "comment_id": "c1",
+    "post_id": "p-000001",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:01.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e3",
+    "comment_id": "c2",
+    "post_id": "p-000002",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:02.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e4",
+    "comment_id": "c2",
+    "post_id": "p-000002",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:03.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e5",
+    "comment_id": "c-close",
+    "post_id": "p-000002",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:16.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e6",
+    "comment_id": "c-update",
+    "post_id": "p-000001",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:09.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e7",
+    "comment_id": "c-expire",
+    "post_id": "p-000002",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:21.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e8",
+    "comment_id": "c-late",
+    "post_id": "p-000001",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:08.000Z",
+    "text_len": 10
+  },
+  {
+    "event_id": "e9",
+    "comment_id": "c-last",
+    "post_id": "p-000003",
+    "user_id": "u-0001",
+    "created_at": "2026-12-21T10:32:22.000Z",
+    "text_len": 10
+  }
+]

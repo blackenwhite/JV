@@ -1,0 +1,19 @@
+{
+  "5m": {
+    "window_end": "2026-12-21T10:32:30.000Z",
+    "rows": [
+      {"post_id": "p-000002", "count": 3},
+      {"post_id": "p-000001", "count": 2},
+      {"post_id": "p-000003", "count": 1}
+    ]
+  },
+  "1h": {
+    "window_end": "2026-12-21T10:32:30.000Z",
+    "rows": [
+      {"post_id": "p-000001", "count": 3},
+      {"post_id": "p-000002", "count": 3},
+      {"post_id": "p-000003", "count": 1}
+    ]
+  },
+  "late_comment_ids": ["c-late"]
+}
