@@ -1,0 +1,40 @@
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '8.3.11'
+}
+
+// Flink runs on Java 17 or 21. The rest of the repo stays on Java 23.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+dependencies {
+    // The Flink cluster already has these, so they stay out of the job jar.
+    compileOnly 'org.apache.flink:flink-streaming-java:2.3.1'
+
+    implementation 'org.apache.flink:flink-connector-kafka:5.1.0-2.3'
+    implementation 'redis.clients:jedis:5.2.0'
+}
+
+tasks.named('shadowJar') {
+    mergeServiceFiles()
+}
+
+// ./gradlew :topk-flink-job:hello
+tasks.register('hello', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'topk.HelloWorld'
+}
+
+// Every run in this module uses the Java 17 set above. IntelliJ's run button
+// creates its own task and points it at Java 23, so we set this after that.
+def toolchainJava = javaToolchains.launcherFor(java.toolchain)
+gradle.projectsEvaluated {
+    tasks.withType(JavaExec).configureEach {
+        // Gradle fails if these two point at different Java versions.
+        javaLauncher = toolchainJava
+        executable = toolchainJava.get().executablePath.asFile.absolutePath
+    }
+}
