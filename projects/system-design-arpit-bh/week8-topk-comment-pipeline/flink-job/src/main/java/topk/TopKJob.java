@@ -3,6 +3,7 @@ package topk;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import org.apache.flink.api.common.RuntimeExecutionMode;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.typeinfo.Types;
@@ -24,9 +25,7 @@ public class TopKJob {
             return JobResult.empty(List.of());
         }
 
-        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
-        env.setParallelism(3);
-        env.setRuntimeMode(RuntimeExecutionMode.STREAMING);
+        StreamExecutionEnvironment env = streamingEnvironment();
 
         DataStream<CommentEvent> comments = env.fromData(events, Types.POJO(CommentEvent.class))
                 .setParallelism(1)
@@ -38,41 +37,9 @@ public class TopKJob {
                 // cannot overtake each other and change which ones are late.
                 .setParallelism(1);
 
-        DataStream<CommentEvent> unique = comments
-                .keyBy(event -> event.commentId)
-                .process(new DedupByCommentId())
-                .setParallelism(1);
+        SingleOutputStreamOperator<BucketCount> buckets = buckets(comments);
 
-        SingleOutputStreamOperator<BucketCount> buckets = unique
-                .keyBy(event -> event.postId)
-                .window(TumblingEventTimeWindows.of(Duration.ofSeconds(10)))
-                .allowedLateness(Duration.ofSeconds(5))
-                .sideOutputLateData(LATE)
-                .process(new ProcessWindowFunction<CommentEvent, BucketCount, String, TimeWindow>() {
-                    @Override
-                    public void process(
-                            String postId,
-                            Context context,
-                            Iterable<CommentEvent> windowEvents,
-                            Collector<BucketCount> out) {
-                        long count = 0;
-                        for (CommentEvent event : windowEvents) {
-                            count++;
-                        }
-                        out.collect(new BucketCount(postId, context.window().getEnd(), count));
-                    }
-                })
-                .setParallelism(1);
-
-        DataStream<NamedBoard> boards = buckets
-                .keyBy(bucket -> "all")
-                .process(new RunningBoards())
-                .keyBy(post -> post.window + ":" + Math.floorMod(post.postId.hashCode(), 3))
-                .process(new RankLocalBoards())
-                .keyBy(local -> local.window)
-                .process(new MergeLocalBoards());
-
-        DataStream<JobResult> pieces = boards
+        DataStream<JobResult> pieces = boards(buckets)
                 .map(named -> {
                     JobResult piece = new JobResult();
                     piece.lateCommentIds = null;
@@ -98,7 +65,74 @@ public class TopKJob {
         return collected.get(collected.size() - 1);
     }
 
-    public static void main(String[] args) {
-        throw new UnsupportedOperationException("main");
+    public static void main(String[] args) throws Exception {
+        runKafka(JobConfig.parse(args));
+    }
+
+    // Prints the boards and late comments. The Redis sink replaces the print in Step 10.
+    static void runKafka(JobConfig config) throws Exception {
+        StreamExecutionEnvironment env = streamingEnvironment();
+
+        DataStream<CommentEvent> comments = env.fromSource(
+                KafkaSources.source(config), KafkaSources.watermarks(config), "comments");
+
+        SingleOutputStreamOperator<BucketCount> buckets = buckets(comments);
+
+        boards(buckets)
+                .map(named -> named.window + " " + named.board.windowEnd + " "
+                        + named.board.rows.stream()
+                                .map(row -> row.postId + "=" + row.count)
+                                .collect(Collectors.joining(",")))
+                .print();
+        buckets.getSideOutput(LATE)
+                .map(event -> "late " + event.commentId)
+                .print();
+
+        env.execute("topk-" + config.mode);
+    }
+
+    private static StreamExecutionEnvironment streamingEnvironment() {
+        StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
+        env.setParallelism(3);
+        env.setRuntimeMode(RuntimeExecutionMode.STREAMING);
+        return env;
+    }
+
+    private static SingleOutputStreamOperator<BucketCount> buckets(DataStream<CommentEvent> comments) {
+        DataStream<CommentEvent> unique = comments
+                .keyBy(event -> event.commentId)
+                .process(new DedupByCommentId())
+                .setParallelism(1);
+
+        return unique
+                .keyBy(event -> event.postId)
+                .window(TumblingEventTimeWindows.of(Duration.ofSeconds(10)))
+                .allowedLateness(Duration.ofSeconds(5))
+                .sideOutputLateData(LATE)
+                .process(new ProcessWindowFunction<CommentEvent, BucketCount, String, TimeWindow>() {
+                    @Override
+                    public void process(
+                            String postId,
+                            Context context,
+                            Iterable<CommentEvent> windowEvents,
+                            Collector<BucketCount> out) {
+                        long count = 0;
+                        for (CommentEvent event : windowEvents) {
+                            count++;
+                        }
+                        out.collect(new BucketCount(postId, context.window().getEnd(), count));
+                    }
+                })
+                .setParallelism(1);
+    }
+
+    private static DataStream<NamedBoard> boards(DataStream<BucketCount> buckets) {
+        return buckets
+                .keyBy(bucket -> "all")
+                .process(new RunningBoards())
+                .keyBy(post -> post.window + ":" + Math.floorMod(post.postId.hashCode(), 3))
+                .process(new RankLocalBoards())
+                .keyBy(local -> local.window)
+                .process(new MergeLocalBoards());
     }
 }
